@@ -9022,6 +9022,38 @@ JSValue JS_DebugLocals(JSContext *ctx, int index)
 }
 
 /*
+ * Bintana patch: whether one of a frame's names can be a parameter of the
+ * function an expression is compiled in.
+ *
+ * **`this` cannot**, and a derived class's method keeps it in a local of that
+ * name -- every method of every `extends` class, so every handler of every
+ * form -- while an arrow captures it as a closure variable. Written into the
+ * parameter list it was `function(a, b, this)`: *SyntaxError: missing formal
+ * parameter*, for every expression asked in such a frame. Nor can the
+ * compiler's own names (`new.target`, `this.active_func`, `<ret>`), which are
+ * not identifiers at all. What `this` holds is the call's `this` instead.
+ */
+static bool bta_debug_param(JSContext *ctx, JSAtom atom)
+{
+    const char *s, *p;
+    bool        ok;
+
+    if (atom == JS_ATOM_this)
+        return false;
+    s = JS_AtomToCString(ctx, atom);
+    if (!s)
+        return false;
+    ok = s[0] != '\0' && !(s[0] >= '0' && s[0] <= '9');
+    for (p = s; ok && *p; p++) {
+        unsigned char c = (unsigned char)*p;
+        ok = c >= 0x80 || c == '_' || c == '$' || (c >= '0' && c <= '9') ||
+             (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+    }
+    JS_FreeCString(ctx, s);
+    return ok;
+}
+
+/*
  * An expression, evaluated where the program is standing.
  *
  * A *direct* eval is the one that sees the enclosing scope, and QuickJS builds
@@ -9048,11 +9080,47 @@ JSValue JS_DebugEval(JSContext *ctx, int index, const char *expr)
     JSFunctionBytecode *b  = bta_frame_bytecode(sf);
     DynBuf              src;
     JSValue             fn, out, *argv;
+    JSValue             this_val;
     int                 i, n = 0;
     JSAtom             *seen;
 
     if (!b)
         return JS_ThrowTypeError(ctx, "no frame %d to evaluate in", index);
+    /* Bintana patch: the call's `this` (see bta_debug_param) -- the frame's,
+       or the local a derived class keeps it in once `super()` has set it. */
+    this_val = sf->this_obj;
+    for (i = b->arg_count; i < b->arg_count + b->var_count; i++) {
+        JSVarDef *vd = &b->vardefs[i];
+        JSValue   v;
+
+        if (vd->var_name != JS_ATOM_this)
+            continue;
+        if (vd->is_captured && sf->var_refs && sf->var_refs[vd->var_ref_idx])
+            v = *sf->var_refs[vd->var_ref_idx]->pvalue;
+        else
+            v = sf->var_buf[i - b->arg_count];
+        if (JS_VALUE_GET_TAG(v) != JS_TAG_UNINITIALIZED &&
+            JS_VALUE_GET_TAG(v) != JS_TAG_UNDEFINED)
+            this_val = v;
+        break;
+    }
+    /* An arrow's own `this` is the one it captured, which `bta_closure_at`
+       keeps out of the parameters on purpose. */
+    if (JS_VALUE_GET_TAG(sf->cur_func) == JS_TAG_OBJECT) {
+        JSObject *fo = JS_VALUE_GET_OBJ(sf->cur_func);
+
+        for (i = 0; i < b->closure_var_count; i++) {
+            JSValue v;
+
+            if (b->closure_var[i].var_name != JS_ATOM_this ||
+                !fo->u.func.var_refs || !fo->u.func.var_refs[i])
+                continue;
+            v = *fo->u.func.var_refs[i]->pvalue;
+            if (JS_VALUE_GET_TAG(v) != JS_TAG_UNINITIALIZED)
+                this_val = v;
+            break;
+        }
+    }
 
     /*
      * The frame's own names, **passed in as parameters**.
@@ -9092,7 +9160,7 @@ JSValue JS_DebugEval(JSContext *ctx, int index, const char *expr)
         int         k;
         bool        dup = false;
 
-        if (vd->var_name == JS_ATOM_NULL)
+        if (vd->var_name == JS_ATOM_NULL || !bta_debug_param(ctx, vd->var_name))
             continue;
         for (k = 0; k < n; k++)
             if (seen[k] == vd->var_name) {
@@ -9169,7 +9237,7 @@ JSValue JS_DebugEval(JSContext *ctx, int index, const char *expr)
         int       k;
         bool      dup = false;
 
-        if (vd->var_name == JS_ATOM_NULL)
+        if (vd->var_name == JS_ATOM_NULL || !bta_debug_param(ctx, vd->var_name))
             continue;
         for (k = 0; k < n; k++)
             if (seen[k] == vd->var_name) {
@@ -9216,7 +9284,7 @@ JSValue JS_DebugEval(JSContext *ctx, int index, const char *expr)
         n++;
     }
 
-    out = JS_Call(ctx, fn, sf->this_obj, n, vc(argv));
+    out = JS_Call(ctx, fn, this_val, n, vc(argv));
 
     for (i = 0; i < n; i++)
         JS_FreeValue(ctx, argv[i]);

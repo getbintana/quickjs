@@ -917,6 +917,9 @@ typedef struct JSFunctionBytecode {
     JSContext *realm; /* function realm */
     JSValue *cpool; /* constant pool (self pointer) */
     JSAtom filename;
+    /* Bintana patch: the form class whose names this function may use, for
+     * JS_DebugEval; JS_ATOM_NULL outside a form.  See JS_SetFormScopeHandler. */
+    JSAtom bta_form_class;
     int line_num;
     int col_num;
     int source_len;
@@ -9155,13 +9158,77 @@ JSValue JS_DebugEval(JSContext *ctx, int index, const char *expr)
      * nested blocks are two vardefs with one name, and a function cannot take
      * the same parameter twice under strict mode.
      */
+    /*
+     * Bintana patch: the form's names, so `Btn1.Text` in the immediate window
+     * means what it means in the method.
+     *
+     * The function bytecode keeps the form class; the runtime's form-scope
+     * handler answers its names, and the hidden `<form>` local -- or the
+     * closure variable a nested function captured -- holds the object they are
+     * read from. The names are parameters of the synthetic function, after the
+     * frame's own and outer names, so a local or a closure of one spelling
+     * still hides the control. A frame with no form (a static member, a
+     * constructor, an ordinary function) has no class and pays nothing.
+     */
+    JSValue             form_val = JS_UNDEFINED;
+    bool                form_owned = false;
+    const char *const  *form_names = NULL;
+    JSAtom             *form_atoms = NULL;
+    int                 form_count = 0, form_accepted = 0;
+
+    if (b->bta_form_class != JS_ATOM_NULL && ctx->rt->form_scope_handler) {
+        form_names = ctx->rt->form_scope_handler(ctx, b->bta_form_class,
+                                                 &form_count,
+                                                 ctx->rt->form_scope_opaque);
+        if (!form_names)
+            form_count = 0;
+    }
+    if (form_count) {
+        for (i = 0; i < b->arg_count + b->var_count; i++) {
+            JSVarDef *vd = &b->vardefs[i];
+
+            if (vd->var_name != JS_ATOM_bta_form)
+                continue;
+            if (vd->is_captured && sf->var_refs && sf->var_refs[vd->var_ref_idx])
+                form_val = js_dup(*sf->var_refs[vd->var_ref_idx]->pvalue);
+            else
+                form_val = js_dup(sf->var_buf[i - b->arg_count]);
+            form_owned = true;
+            break;
+        }
+        if (!form_owned) {
+            for (i = 0; i < b->closure_var_count; i++) {
+                JSValue v;
+
+                if (b->closure_var[i].var_name != JS_ATOM_bta_form)
+                    continue;
+                if (bta_closure_at(ctx, sf, b, i, &v)) {
+                    form_val = js_dup(v);
+                    form_owned = true;
+                }
+                break;
+            }
+        }
+        if (!form_owned || !JS_IsObject(form_val))
+            form_count = 0;
+    }
+    if (form_count) {
+        form_atoms = js_malloc(ctx, sizeof(*form_atoms) * form_count);
+        if (!form_atoms)
+            form_count = 0;
+    }
+
     js_dbuf_init(ctx, &src);
     dbuf_putstr(&src, "(function(");
 
     seen = js_malloc(ctx, sizeof(*seen) *
-                          (b->arg_count + b->var_count + b->closure_var_count + 1));
+                          (b->arg_count + b->var_count + b->closure_var_count +
+                           form_count + 1));
     if (!seen) {
         dbuf_free(&src);
+        if (form_owned)
+            JS_FreeValue(ctx, form_val);
+        js_free(ctx, form_atoms);
         return JS_EXCEPTION;
     }
 
@@ -9218,6 +9285,34 @@ JSValue JS_DebugEval(JSContext *ctx, int index, const char *expr)
         seen[n++] = atom;
     }
 
+    /* Bintana patch: the form's names, after the frame's own and outer ones. */
+    for (i = 0; i < form_count; i++) {
+        JSAtom atom = JS_NewAtom(ctx, form_names[i]);
+        int    k;
+        bool   dup = false;
+
+        if (atom == JS_ATOM_NULL)
+            continue;
+        if (!bta_debug_param(ctx, atom)) {
+            JS_FreeAtom(ctx, atom);
+            continue;
+        }
+        for (k = 0; k < n; k++)
+            if (seen[k] == atom) {
+                dup = true;
+                break;
+            }
+        if (dup) {
+            JS_FreeAtom(ctx, atom);
+            continue;
+        }
+        if (n)
+            dbuf_putc(&src, ',');
+        dbuf_putstr(&src, form_names[i]);
+        seen[n++] = atom;
+        form_atoms[form_accepted++] = atom;
+    }
+
     dbuf_putstr(&src, "){return (");
     dbuf_putstr(&src, expr);
     dbuf_putstr(&src, ");})");
@@ -9228,6 +9323,11 @@ JSValue JS_DebugEval(JSContext *ctx, int index, const char *expr)
     dbuf_free(&src);
 
     if (JS_IsException(fn)) {
+        for (i = 0; i < form_accepted; i++)
+            JS_FreeAtom(ctx, form_atoms[i]);
+        js_free(ctx, form_atoms);
+        if (form_owned)
+            JS_FreeValue(ctx, form_val);
         js_free(ctx, seen);
         return fn;
     }
@@ -9235,6 +9335,11 @@ JSValue JS_DebugEval(JSContext *ctx, int index, const char *expr)
     int nparams = n;   /* Bintana patch: own names and outer ones */
     argv = js_malloc(ctx, sizeof(*argv) * (n > 0 ? n : 1));
     if (!argv) {
+        for (i = 0; i < form_accepted; i++)
+            JS_FreeAtom(ctx, form_atoms[i]);
+        js_free(ctx, form_atoms);
+        if (form_owned)
+            JS_FreeValue(ctx, form_val);
         js_free(ctx, seen);
         JS_FreeValue(ctx, fn);
         return JS_EXCEPTION;
@@ -9295,11 +9400,31 @@ JSValue JS_DebugEval(JSContext *ctx, int index, const char *expr)
         n++;
     }
 
+    /* Bintana patch: and the controls, read off the form the frame holds. */
+    for (i = 0; i < form_accepted; i++) {
+        JSValue v = JS_GetProperty(ctx, form_val, form_atoms[i]);
+
+        if (JS_IsException(v)) {
+            JS_FreeValue(ctx, JS_GetException(ctx));
+            v = JS_UNDEFINED;
+        }
+        if (JS_VALUE_GET_TAG(v) == JS_TAG_UNINITIALIZED) {
+            JS_FreeValue(ctx, v);
+            v = JS_UNDEFINED;
+        }
+        argv[n++] = v;
+    }
+
     out = JS_Call(ctx, fn, this_val, n, vc(argv));
 
     for (i = 0; i < n; i++)
         JS_FreeValue(ctx, argv[i]);
     js_free(ctx, argv);
+    for (i = 0; i < form_accepted; i++)
+        JS_FreeAtom(ctx, form_atoms[i]);
+    js_free(ctx, form_atoms);
+    if (form_owned)
+        JS_FreeValue(ctx, form_val);
     js_free(ctx, seen);
     JS_FreeValue(ctx, fn);
     return out;
@@ -23568,6 +23693,12 @@ typedef struct JSFunctionDef {
      * a parameter list is short; zeroed by `js_mallocz`. */
     char params_buf[256];
     int params_len;
+
+    /* Bintana patch: the form class whose `.form` names this function may use,
+     * or JS_ATOM_NULL.  It is on the function and not only on the parse state
+     * so the bytecode keeps it for `JS_DebugEval`, which asks the runtime's
+     * form-scope handler for the class's names when the debugger is stopped. */
+    JSAtom bta_form_class;
 } JSFunctionDef;
 
 typedef struct JSToken {
@@ -23613,6 +23744,9 @@ typedef struct JSParseState {
      * class -- and NULL while a nested class that has no form is parsed, which
      * is what stops its methods inheriting the outer form's names. */
     BtaFormScope *form_scope;
+    /* ...and the class's name, kept for the function bytecode so the debugger
+     * can ask for its names after the parse.  NULL outside a form class. */
+    JSAtom form_class;
     /* ...and true for the one call that parses a member of that class, so
      * js_parse_function_decl2 can tell the method (whose `this` is the form)
      * from a function nested in it (which captures the hidden local).  Read
@@ -27200,6 +27334,7 @@ static __exception int js_parse_class(JSParseState *s, bool is_class_expr,
      * it inherited from an enclosing class, restored when the body ends. */
     BtaFormScope *saved_form_scope = s->form_scope;
     BtaFormScope *form_scope = NULL;
+    JSAtom        saved_form_class = s->form_class;
 
     /* classes are parsed and executed in strict mode */
     is_strict_mode = fd->is_strict_mode;
@@ -27308,6 +27443,8 @@ static __exception int js_parse_class(JSParseState *s, bool is_class_expr,
      * class has a `this` of its own. */
     form_scope = js_form_scope_build(s, class_name);
     s->form_scope = form_scope;
+    s->form_class = (form_scope && class_name != JS_ATOM_NULL)
+                    ? JS_DupAtom(ctx, class_name) : JS_ATOM_NULL;
 
     emit_op(s, OP_push_const);
     ctor_cpool_offset = fd->byte_code.size;
@@ -27829,6 +27966,8 @@ static __exception int js_parse_class(JSParseState *s, bool is_class_expr,
     js_free(ctx, class_doc);
     js_free(ctx, member_doc);
     s->form_scope = saved_form_scope;
+    JS_FreeAtom(ctx, s->form_class);
+    s->form_class = saved_form_class;
     js_form_scope_free(s, form_scope);
     fd->is_strict_mode = is_strict_mode;
     return 0;
@@ -27849,6 +27988,8 @@ static __exception int js_parse_class(JSParseState *s, bool is_class_expr,
     JS_FreeAtom(ctx, class_name);
     JS_FreeAtom(ctx, class_var_name);
     s->form_scope = saved_form_scope;
+    JS_FreeAtom(ctx, s->form_class);
+    s->form_class = saved_form_class;
     js_form_scope_free(s, form_scope);
     fd->is_strict_mode = is_strict_mode;
     return -1;
@@ -35300,6 +35441,7 @@ static void js_free_function_def(JSContext *ctx, JSFunctionDef *fd)
         js_free(ctx, fd->scopes);
 
     JS_FreeAtom(ctx, fd->filename);
+    JS_FreeAtom(ctx, fd->bta_form_class);   /* Bintana patch */
     dbuf_free(&fd->pc2line);
 
     js_free(ctx, fd->source);
@@ -39500,6 +39642,8 @@ static JSValue js_create_function(JSContext *ctx, JSFunctionDef *fd)
        JSFunctionBytecode structure, avoiding allocation overhead
      */
     b->filename = fd->filename;
+    b->bta_form_class = fd->bta_form_class;   /* Bintana patch: ownership moves */
+    fd->bta_form_class = JS_ATOM_NULL;
     b->line_num = fd->line_num;
     b->col_num = fd->col_num;
 
@@ -39580,6 +39724,7 @@ static void free_function_bytecode(JSRuntime *rt, JSFunctionBytecode *b)
 
     JS_FreeAtomRT(rt, b->func_name);
     JS_FreeAtomRT(rt, b->filename);
+    JS_FreeAtomRT(rt, b->bta_form_class);     /* Bintana patch */
     js_free_rt(rt, b->pc2line_buf);
     js_free_rt(rt, b->source);
     js_free_rt(rt, b->bta_lines);             /* Bintana patch */
@@ -39996,6 +40141,13 @@ static __exception int js_parse_function_decl2(JSParseState *s,
     fd->bta_form_scope = fd->bta_form_source ||
         (!form_member && s->form_scope != NULL && fd->parent != NULL &&
          fd->parent->bta_form_scope);
+    if (fd->bta_form_source) {
+        if (s->form_class != JS_ATOM_NULL)
+            fd->bta_form_class = JS_DupAtom(ctx, s->form_class);
+    } else if (fd->bta_form_scope && fd->parent != NULL &&
+               fd->parent->bta_form_class != JS_ATOM_NULL) {
+        fd->bta_form_class = JS_DupAtom(ctx, fd->parent->bta_form_class);
+    }
 
     if (func_type == JS_PARSE_FUNC_CLASS_CONSTRUCTOR ||
         func_type == JS_PARSE_FUNC_DERIVED_CLASS_CONSTRUCTOR) {

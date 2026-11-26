@@ -259,6 +259,11 @@ DEF(AsyncDisposableStack, "AsyncDisposableStack")
 DEF(SuppressedError, "SuppressedError")
 /* private symbols */
 DEF(Private_brand, "<brand>")
+/* Bintana patch: the hidden local a form method keeps its form in.  The name
+ * is deliberately not a valid identifier, so no program and no `.form` can
+ * collide with it and the lexer can never produce it.  See
+ * JS_SetFormScopeHandler. */
+DEF(bta_form, "<form>")
 /* symbols */
 DEF(Symbol_toPrimitive, "Symbol.toPrimitive")
 DEF(Symbol_iterator, "Symbol.iterator")

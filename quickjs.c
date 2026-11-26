@@ -395,6 +395,10 @@ struct JSRuntime {
      * per declaration. */
     JSSymbolHandler *symbol_handler;
     void *symbol_opaque;
+    /* Bintana patch: see JS_SetFormScopeHandler.  Installed by the runtime
+     * before a project's first file and NULL in a bare QuickJS. */
+    JSFormScopeHandler *form_scope_handler;
+    void *form_scope_opaque;
 
     JSPromiseHook *promise_hook;
     void *promise_hook_opaque;
@@ -8958,6 +8962,11 @@ JSValue JS_DebugLocals(JSContext *ctx, int index)
 
         if (vd->var_name == JS_ATOM_NULL)
             continue;
+        /* Bintana patch: the compiler's own form binding is not one of the
+         * program's names, and showing `<form>` in every method of every form
+         * is noise the debugger does not need. */
+        if (vd->var_name == JS_ATOM_bta_form)
+            continue;
 
         if (i < b->arg_count) {
             value = sf->arg_buf[i];
@@ -8995,6 +9004,8 @@ JSValue JS_DebugLocals(JSContext *ctx, int index)
 
         if (!bta_closure_at(ctx, sf, b, i, &value) ||
             JS_VALUE_GET_TAG(value) == JS_TAG_UNINITIALIZED)
+            continue;
+        if (atom == JS_ATOM_bta_form)
             continue;
         for (k = 0; k < b->arg_count + b->var_count && !hidden; k++)
             hidden = b->vardefs[k].var_name == atom;
@@ -9358,6 +9369,15 @@ void JS_SetSymbolHandler(JSRuntime *rt, JSSymbolHandler *cb, void *opaque)
 {
     rt->symbol_handler = cb;
     rt->symbol_opaque  = opaque;
+}
+
+/* Bintana patch: see JS_SetFormScopeHandler in quickjs.h.  The parser calls it
+ * once per class, before the class body, and the embedder answers with the
+ * names that class's `.form` declares. */
+void JS_SetFormScopeHandler(JSRuntime *rt, JSFormScopeHandler *cb, void *opaque)
+{
+    rt->form_scope_handler = cb;
+    rt->form_scope_opaque  = opaque;
 }
 
 void JS_DebugStopOnThrow(JSRuntime *rt, bool on)
@@ -23452,6 +23472,11 @@ typedef struct JSFunctionDef {
     bool need_home_object : 1;
     bool use_short_opcodes : 1; /* true if short opcodes are used in byte_code */
     bool has_await : 1; /* true if await is used (used in module eval) */
+    /* Bintana patch: this function sees the names of a `.form`.  `scope` says
+     * whether it may rewrite one; `source` says it is the method that owns the
+     * hidden `<form>` local and has to initialise it from `this`. */
+    bool bta_form_scope : 1;
+    bool bta_form_source : 1;
 
     JSFunctionKindEnum func_kind : 8;
     JSParseFunctionEnum func_type : 7;
@@ -23571,8 +23596,36 @@ typedef struct JSToken {
     } u;
 } JSToken;
 
+/* Bintana patch: the names one `.form` declares for a class, as atoms, for as
+ * long as that class's body is being parsed.  Owned by `js_parse_class`, which
+ * builds it from JS_SetFormScopeHandler's answer and frees it when the class
+ * ends; a function's `bta_form_scope` only says *whether* it is inside such a
+ * class, and the names are read from here. */
+typedef struct BtaFormScope {
+    JSAtom *names;
+    int count;
+} BtaFormScope;
+
 typedef struct JSParseState {
     JSContext *ctx;
+    /* Bintana patch: the class body being parsed, or NULL.  Set for the class's
+     * body only -- the heritage expression belongs to whatever encloses the
+     * class -- and NULL while a nested class that has no form is parsed, which
+     * is what stops its methods inheriting the outer form's names. */
+    BtaFormScope *form_scope;
+    /* ...and true for the one call that parses a member of that class, so
+     * js_parse_function_decl2 can tell the method (whose `this` is the form)
+     * from a function nested in it (which captures the hidden local).  Read
+     * and cleared at entry, so recursion cannot see the outer answer. */
+    bool form_member;
+    /* ...and true while the expression after `new` is parsed.  A control is an
+     * object and never a constructor, so the identifier that names one must
+     * stay a name: `new Config()` is the project's class even when the form has
+     * a `Config` part.  Cleared by the first identifier it reaches. */
+    bool form_new_target;
+    /* ...and true while the operand of `delete` is parsed; `delete Btn1` is
+     * refused, `delete Btn1.Tag` is a property of the control like any other. */
+    bool form_delete_target;
     int last_line_num;  /* line number of last token */
     int last_col_num;   /* column number of last token */
     int line_num;       /* line number of current offset */
@@ -26972,6 +27025,95 @@ static JSFunctionDef *js_new_function_def(JSContext *ctx,
                                           int line_num,
                                           int col_num);
 
+/* Bintana patch: the form scope, built once per class body.
+ *
+ * `js_parse_class` asks the embedder for the class's names after it has read
+ * the name and before it parses the body; the answer is copied into atoms so
+ * the identifier path is one comparison per name.  NULL is the ordinary case:
+ * a class with no `.form`, a thread with no handler, or a bare QuickJS.
+ */
+static BtaFormScope *js_form_scope_build(JSParseState *s, JSAtom class_name)
+{
+    JSRuntime *rt = s->ctx->rt;
+    BtaFormScope *fs;
+    const char *const *names;
+    int count = 0, i;
+
+    if (class_name == JS_ATOM_NULL || !rt->form_scope_handler)
+        return NULL;
+
+    names = rt->form_scope_handler(s->ctx, class_name, &count,
+                                   rt->form_scope_opaque);
+    if (!names || count <= 0)
+        return NULL;
+
+    fs = js_mallocz(s->ctx, sizeof(*fs));
+    if (!fs)
+        return NULL;
+    fs->names = js_malloc(s->ctx, count * sizeof(JSAtom));
+    if (!fs->names) {
+        js_free(s->ctx, fs);
+        return NULL;
+    }
+    for (i = 0; i < count; i++) {
+        fs->names[i] = JS_NewAtom(s->ctx, names[i]);
+        if (fs->names[i] == JS_ATOM_NULL) {
+            int j;
+            for (j = 0; j < i; j++)
+                JS_FreeAtom(s->ctx, fs->names[j]);
+            js_free(s->ctx, fs->names);
+            js_free(s->ctx, fs);
+            return NULL;
+        }
+    }
+    fs->count = count;
+    return fs;
+}
+
+static void js_form_scope_free(JSParseState *s, BtaFormScope *fs)
+{
+    int i;
+
+    if (!fs)
+        return;
+    for (i = 0; i < fs->count; i++)
+        JS_FreeAtom(s->ctx, fs->names[i]);
+    js_free(s->ctx, fs->names);
+    js_free(s->ctx, fs);
+}
+
+static bool js_form_scope_has(const BtaFormScope *fs, JSAtom name)
+{
+    int i;
+
+    for (i = 0; fs && i < fs->count; i++)
+        if (fs->names[i] == name)
+            return true;
+    return false;
+}
+
+/* Whether the function itself declares `name`: a parameter, a `var`, or a
+ * `let`/`const` in a scope that is already open.  A local wins over the form,
+ * which is the rule the plan states -- and the reason this is asked before a
+ * bare name is turned into a property read.
+ *
+ * **A declaration later in the same block is not seen**, because the parser
+ * has not read it yet.  A `var` is hoisted in JavaScript and a `let` is in its
+ * temporal dead zone, so the two disagree in the cases this misses; the
+ * prototype documents it as the one precedence gap left for the compiler pass
+ * to close.
+ */
+static bool js_form_name_is_local(JSContext *ctx, JSFunctionDef *fd, JSAtom name)
+{
+    if (find_arg(ctx, fd, name) >= 0)
+        return true;
+    if (find_var(ctx, fd, name) >= 0)
+        return true;
+    if (find_lexical_decl(ctx, fd, name, fd->scope_first, true) >= 0)
+        return true;
+    return false;
+}
+
 static __exception int js_parse_class_default_ctor(JSParseState *s,
                                                    bool has_super,
                                                    JSFunctionDef **pfd)
@@ -27054,6 +27196,10 @@ static __exception int js_parse_class(JSParseState *s, bool is_class_expr,
     char *class_doc = js_take_doc(s, class_line);
     char *member_doc = NULL;
     s->pending_class_line = -1;
+    /* Bintana patch: the form scope this class body parses under, and the one
+     * it inherited from an enclosing class, restored when the body ends. */
+    BtaFormScope *saved_form_scope = s->form_scope;
+    BtaFormScope *form_scope = NULL;
 
     /* classes are parsed and executed in strict mode */
     is_strict_mode = fd->is_strict_mode;
@@ -27154,6 +27300,14 @@ static __exception int js_parse_class(JSParseState *s, bool is_class_expr,
 
     /* this scope contains the private fields */
     push_scope(s);
+
+    /* Bintana patch: from here to the class's closing `}` the names of the
+     * class's `.form`, if it has one, are in scope for its methods.  A nested
+     * class with no form of its own sets this to NULL, which is what keeps its
+     * methods from inheriting the outer form's controls: a method of another
+     * class has a `this` of its own. */
+    form_scope = js_form_scope_build(s, class_name);
+    s->form_scope = form_scope;
 
     emit_op(s, OP_push_const);
     ctor_cpool_offset = fd->byte_code.size;
@@ -27297,13 +27451,22 @@ static __exception int js_parse_class(JSParseState *s, bool is_class_expr,
                 class_fields[is_static].need_brand = true;
             }
 
-            if (js_parse_function_decl2(s, JS_PARSE_FUNC_GETTER + is_set,
-                                        JS_FUNC_NORMAL, JS_ATOM_NULL,
-                                        start_ptr,
-                                        s->token.line_num,
-                                        s->token.col_num,
-                                        JS_PARSE_EXPORT_NONE, &method_fd))
-                goto fail;
+            /* Bintana patch: an instance accessor is a form method like any
+             * other; a static one is the class's and has no form to name. */
+            {
+                bool saved_member = s->form_member;
+                s->form_member = !is_static;
+                if (js_parse_function_decl2(s, JS_PARSE_FUNC_GETTER + is_set,
+                                            JS_FUNC_NORMAL, JS_ATOM_NULL,
+                                            start_ptr,
+                                            s->token.line_num,
+                                            s->token.col_num,
+                                            JS_PARSE_EXPORT_NONE, &method_fd)) {
+                    s->form_member = saved_member;
+                    goto fail;
+                }
+                s->form_member = saved_member;
+            }
             /* Bintana patch: a getter and a setter of one name are two
              * declarations, the way an editor lists them -- **and the kind is
              * part of the report**, because a property and a method that answer
@@ -27474,12 +27637,24 @@ static __exception int js_parse_class(JSParseState *s, bool is_class_expr,
             if (is_private) {
                 class_fields[is_static].need_brand = true;
             }
-            if (js_parse_function_decl2(s, func_type, func_kind, JS_ATOM_NULL,
-                                        start_ptr,
-                                        s->token.line_num,
-                                        s->token.col_num,
-                                        JS_PARSE_EXPORT_NONE, &method_fd))
-                goto fail;
+            /* Bintana patch: a plain or private instance method is a form
+             * method; a constructor runs before the controls exist and a
+             * static member's `this` is the class, so neither gets the scope. */
+            {
+                bool saved_member = s->form_member;
+                s->form_member = !is_static &&
+                    func_type != JS_PARSE_FUNC_CLASS_CONSTRUCTOR &&
+                    func_type != JS_PARSE_FUNC_DERIVED_CLASS_CONSTRUCTOR;
+                if (js_parse_function_decl2(s, func_type, func_kind,
+                                            JS_ATOM_NULL, start_ptr,
+                                            s->token.line_num,
+                                            s->token.col_num,
+                                            JS_PARSE_EXPORT_NONE, &method_fd)) {
+                    s->form_member = saved_member;
+                    goto fail;
+                }
+                s->form_member = saved_member;
+            }
             /* Bintana patch: the constructor, a static method and a plain one
              * are all methods; a computed name has none to report. **The `static`
              * is told apart from the plain one**, which is the half an editor
@@ -27653,6 +27828,8 @@ static __exception int js_parse_class(JSParseState *s, bool is_class_expr,
     JS_FreeAtom(ctx, class_var_name);
     js_free(ctx, class_doc);
     js_free(ctx, member_doc);
+    s->form_scope = saved_form_scope;
+    js_form_scope_free(s, form_scope);
     fd->is_strict_mode = is_strict_mode;
     return 0;
  fail:
@@ -27671,6 +27848,8 @@ static __exception int js_parse_class(JSParseState *s, bool is_class_expr,
     JS_FreeAtom(ctx, name);
     JS_FreeAtom(ctx, class_name);
     JS_FreeAtom(ctx, class_var_name);
+    s->form_scope = saved_form_scope;
+    js_form_scope_free(s, form_scope);
     fd->is_strict_mode = is_strict_mode;
     return -1;
 }
@@ -28800,6 +28979,13 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
     case TOK_IDENT:
         {
             JSAtom name;
+            /* Bintana patch: an identifier after `new` names a constructor,
+             * not a control; seen and cleared here so `new A(B)` still rewrites
+             * `B` in the argument list. */
+            bool is_new_target = s->form_new_target;
+            s->form_new_target = false;
+            bool is_delete_target = s->form_delete_target;
+            s->form_delete_target = false;
             int identifier_line_num = s->token.line_num;
             int identifier_col_num =
                 (int)(s->token.ptr - s->line_start) + 1;
@@ -28841,9 +29027,72 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
                 }
             do_get_var:
                 emit_source_loc_at(s, identifier_line_num, identifier_col_num);
-                emit_op(s, OP_scope_get_var);
-                emit_u32(s, name);
-                emit_u16(s, s->cur_func->scope_level);
+                /*
+                 * Bintana patch: a name the class's `.form` declares, and that
+                 * nothing in this function shadows, is a property of the form:
+                 * `Btn1` compiles to `<form>.Btn1`.  Everything downstream --
+                 * a call, a member assignment, `++`, `delete` -- already knows
+                 * how to compile `a.b`, so there is one rewrite here and no
+                 * second spelling for each use.
+                 *
+                 * `<form>` is not an identifier the lexer can produce, which
+                 * is what makes the local impossible to collide with.  The
+                 * field atom takes the reference `name` already holds.
+                 */
+                if (!is_new_target && s->cur_func->bta_form_scope &&
+                    s->form_scope && js_form_scope_has(s->form_scope, name) &&
+                    !js_form_name_is_local(s->ctx, s->cur_func, name)) {
+                    /* A bare form name is a **read**: `Btn1.Text = ...` is the
+                     * property of the control, but `Btn1 = ...`, `Btn1++` and
+                     * `delete Btn1` would replace or remove the control the
+                     * `.form` bound.  Those were a `ReferenceError` before this
+                     * feature and are refused where they are written now; the
+                     * explicit `this.Btn1 = ...` is how to say them, and the
+                     * model is the one VB has: a control is not assignable. */
+                    bool member_base = s->token.val == '.' ||
+                                       s->token.val == '[' ||
+                                       s->token.val == TOK_QUESTION_MARK_DOT;
+                    bool assign_op = s->token.val == '=' ||
+                        (s->token.val >= TOK_MUL_ASSIGN &&
+                         s->token.val <= TOK_POW_ASSIGN) ||
+                        (s->token.val >= TOK_LAND_ASSIGN &&
+                         s->token.val <= TOK_DOUBLE_QUESTION_MARK_ASSIGN) ||
+                        s->token.val == TOK_INC || s->token.val == TOK_DEC;
+
+                    if (!member_base && (is_delete_target || assign_op)) {
+                        const char *shown = JS_AtomToCString(s->ctx, name);
+
+                        if (is_delete_target) {
+                            if (shown)
+                                js_parse_error(s, "cannot delete the form's "
+                                               "'%s': write this.%s if you mean "
+                                               "the control's property",
+                                               shown, shown);
+                            else
+                                js_parse_error(s, "a form's control is not deletable");
+                        } else {
+                            if (shown)
+                                js_parse_error(s, "the form's '%s' is read-only: "
+                                               "write this.%s = ... to replace it",
+                                               shown, shown);
+                            else
+                                js_parse_error(s, "a form's control is read-only");
+                        }
+                        JS_FreeCString(s->ctx, shown);
+                        JS_FreeAtom(s->ctx, name);
+                        return -1;
+                    }
+
+                    emit_op(s, OP_scope_get_var);
+                    emit_atom(s, JS_ATOM_bta_form);
+                    emit_u16(s, s->cur_func->scope_level);
+                    emit_op(s, OP_get_field);
+                    emit_u32(s, name);
+                } else {
+                    emit_op(s, OP_scope_get_var);
+                    emit_u32(s, name);
+                    emit_u16(s, s->cur_func->scope_level);
+                }
             }
         }
         break;
@@ -28882,8 +29131,15 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
             emit_u16(s, 0);
         } else {
             emit_source_loc(s);
-            if (js_parse_postfix_expr(s, 0))
+            /* Bintana patch: the constructor expression is a name, never a
+             * form control -- see `form_new_target`. */
+            bool saved_new = s->form_new_target;
+            s->form_new_target = true;
+            if (js_parse_postfix_expr(s, 0)) {
+                s->form_new_target = saved_new;
                 return -1;
+            }
+            s->form_new_target = saved_new;
             accept_lparen = true;
             if (s->token.val != '(') {
                 /* new operator on an object */
@@ -29345,8 +29601,16 @@ static __exception int js_parse_delete(JSParseState *s)
 
     if (next_token(s))
         return -1;
-    if (js_parse_unary(s, PF_POW_FORBIDDEN))
+    /* Bintana patch: the operand is looked at as a `delete` target, so the
+     * identifier path can refuse `delete Btn1` and still rewrite the base of
+     * `delete Btn1.Tag`. */
+    bool saved_delete = s->form_delete_target;
+    s->form_delete_target = true;
+    if (js_parse_unary(s, PF_POW_FORBIDDEN)) {
+        s->form_delete_target = saved_delete;
         return -1;
+    }
+    s->form_delete_target = saved_delete;
     switch(opcode = get_prev_opcode(fd)) {
     case OP_get_field:
     case OP_get_field_opt_chain:
@@ -39525,6 +39789,13 @@ static __exception int js_parse_function_decl2(JSParseState *s,
 {
     JSContext *ctx = s->ctx;
     JSFunctionDef *fd = s->cur_func;
+    /* Bintana patch: read and cleared at entry, so a function nested in a form
+     * method does not inherit *this* answer -- it inherits through
+     * `fd->parent->bta_form_scope`, which is what makes it capture the hidden
+     * local instead of owning one. */
+    bool form_member = s->form_member;
+    s->form_member = false;
+    int form_var_idx = -1;      /* the hidden `<form>` local, when this owns one */
     bool is_expr;
     int func_idx, lexical_func_idx = -1;
     bool has_opt_arg;
@@ -39716,6 +39987,15 @@ static __exception int js_parse_function_decl2(JSParseState *s,
        regular identifiers for other function kinds. */
     fd->func_kind = func_kind;
     fd->func_type = func_type;
+
+    /* Bintana patch: the method itself sees the form's names; any function or
+     * arrow parsed inside it inherits the flag and captures the hidden local,
+     * which is a lexical binding and not `this`.  `s->form_scope` is NULL in a
+     * nested class that has no form, so its methods do not inherit. */
+    fd->bta_form_source = form_member && s->form_scope != NULL;
+    fd->bta_form_scope = fd->bta_form_source ||
+        (!form_member && s->form_scope != NULL && fd->parent != NULL &&
+         fd->parent->bta_form_scope);
 
     if (func_type == JS_PARSE_FUNC_CLASS_CONSTRUCTOR ||
         func_type == JS_PARSE_FUNC_DERIVED_CLASS_CONSTRUCTOR) {
@@ -39970,6 +40250,25 @@ static __exception int js_parse_function_decl2(JSParseState *s,
     push_scope(s);  /* enter body scope */
     fd->body_scope = fd->scope_level;
 
+    /* Bintana patch: the form itself lives in a hidden local of the method,
+     * initialised from `this` below.  A function-scoped var (scope 0) and not
+     * a lexical one, so every reference -- the method's own and a nested
+     * function's captured copy -- resolves through find_var and the closure
+     * machinery without a temporal dead zone of its own. */
+    if (fd->bta_form_source) {
+        /* **At the body scope, and not `add_var`'s scope 0.**  A nested
+         * function reaches an enclosing local through its parent's scope
+         * chain, keyed by `parent_scope_level` -- which is the body scope --
+         * and only falls back to `find_var` when that level is not the
+         * argument scope.  A var at scope 0 was invisible to it: the resolver
+         * took the body scope for the argument scope and stopped, and the
+         * name became a global read of `undefined`.  Linking it into the body
+         * is also the truth: it lives exactly as long as the method body. */
+        form_var_idx = add_scope_var(ctx, fd, JS_ATOM_bta_form, JS_VAR_NORMAL);
+        if (form_var_idx < 0)
+            goto fail;
+    }
+
     if (s->token.val == TOK_ARROW) {
         if (next_token(s))
             goto fail;
@@ -40005,6 +40304,16 @@ static __exception int js_parse_function_decl2(JSParseState *s,
 
     if (js_parse_directives(s))
         goto fail;
+
+    /* Bintana patch: after the directives and before the first statement, the
+     * hidden local takes the call's `this`.  Every bare form name compiled in
+     * this function reads through it, and a nested function sees the same
+     * value as a captured variable -- not its own `this`, which is the point. */
+    if (form_var_idx >= 0) {
+        emit_op(s, OP_push_this);
+        emit_op(s, OP_put_loc);
+        emit_u16(s, form_var_idx);
+    }
 
     /* in strict_mode, check function and argument names */
     if (js_parse_function_check_names(s, fd, func_name))

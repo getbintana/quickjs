@@ -766,6 +766,35 @@ typedef void JSSymbolHandler(void *opaque, JSSymbolKind kind,
 JS_EXTERN void JS_SetSymbolHandler(JSRuntime *rt, JSSymbolHandler *cb,
                                    void *opaque);
 
+/* Bintana patch: the names a `.form` declares for a class, handed to the
+   compiler while it parses that class.
+
+   A form is the owner of its controls, and its methods are written as if the
+   controls were locals: `Btn1.Text = "x"` rather than `this.Btn1.Text = "x"`.
+   The runtime reads the `.form` files before it compiles a project and installs
+   this handler once; the parser asks it for every class it meets, by the class
+   name as written, and gets NULL when the class has no form.
+
+   The answer is a list of `count` NUL-terminated names owned by the embedder
+   and valid for the length of the call; the parser copies what it needs.  A
+   class that answers names gets, in every non-static instance method and in
+   every function or arrow lexically inside one, a hidden local holding the
+   form (`this`, bound at the method's entry), and a bare name from the list
+   compiles to a property read on it.  The class's own constructor, its static
+   members, its field initializers and any function outside the class do not
+   get the scope.
+
+   The local is named `<form>`, which is not an identifier a program can write;
+   a nested function captures it as an ordinary closure variable.  A
+   parameter or local of the same name still wins, because the name is only
+   rewritten when nothing in the function's own scope declares it.
+
+   With no handler, the parser behaves exactly as before. */
+typedef const char *const *JSFormScopeHandler(JSContext *ctx, JSAtom class_name,
+                                              int *count, void *opaque);
+JS_EXTERN void JS_SetFormScopeHandler(JSRuntime *rt, JSFormScopeHandler *cb,
+                                      void *opaque);
+
 JS_EXTERN int JS_AddIntrinsicWeakRef(JSContext *ctx);
 JS_EXTERN int JS_AddPerformance(JSContext *ctx);
 JS_EXTERN int JS_AddIntrinsicDOMException(JSContext *ctx);

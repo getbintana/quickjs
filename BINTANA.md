@@ -1,8 +1,8 @@
 # bintana
 
-A fork of [quickjs-ng](https://github.com/quickjs-ng/quickjs) carrying the twenty-one
+A fork of [quickjs-ng](https://github.com/quickjs-ng/quickjs) carrying the twenty-two
 patches the [Bintana](https://github.com/getbintana/bintana) runtime needs.
-**Twenty-one patches, one commit each (the fourth has six more), plus this file, on top of `v0.18.0`.** Every patch is marked
+**Twenty-two patches, one commit each (the fourth has six more), plus this file, on top of `v0.18.0`.** Every patch is marked
 in the source with `Bintana patch`, and Bintana's test suite asserts that each
 one still works -- a patch an upstream change drops does not fail to build, so
 those assertions are the only thing that would say so.
@@ -34,6 +34,7 @@ dropped the cherry-pick, as designed.
 | 19 | `A reference error carries the replacement hint` | `JS_SetReferenceHintHandler`: the host writes the sentence a taken-away name should carry (`": use Timer.After(delay, tick)"`, or `", and nothing here replaces it"`) and `JS_ThrowReferenceErrorNotDefined` puts it in the message. A caught error never reaches the host's reporting, so the hint that was only on the terminal is now in `e.message` too. |
 | 20 | `Report a class field to the embedder` | `JS_SYMBOL_FIELD`: a public instance field (`total = 0;`) is reported with its class in `parent`, at its line and with its documentation. A private field is not reached as `this.name` and a static one belongs to the constructor, so neither is this kind. It is what lets an editor rename `this.total` and the field it means. |
 | 21 | `A failed call says what it called` | `JS_ThrowTypeErrorNotCallable` from `JS_CallInternal`'s `not_a_function`: `Database has no function Open` for a missing member, `grid.rows.add is a number, not a function` for a value that cannot be called. The interpreter holds only the value, so on the way to the error the caller's bytecode is walked: `js_stack_levels` (`compute_stack_size`'s walk, handing back its level table) gives the stack depth before every instruction, the function sits at `level - argc - 1`, the last instruction before the call that wrote that slot is what put it there, and a property read recurses into its object's slot. `argv` must lie on the calling frame's stack, so a value a native function calls is not named after the call to that function. Anything unnamed keeps `not a function`. Nothing is added to an ordinary call. |
+| 22 | `A form's names are in scope in its methods` | `JS_SetFormScopeHandler`: the parser asks the embedder, once per class and before the body, for the names that class's `.form` declares. Every non-static instance method gets a hidden `<form>` local initialised from `this`, and a bare name from the list compiles to a property read on it (`Btn1.Text` is `this.Btn1.Text`). A function or arrow lexically inside the method inherits the scope and captures the local; a constructor, a static member, a field initializer, a nested class and a class with no `.form` do not. The local is added at the **body scope** and not at `add_var`'s scope 0, or a nested function cannot reach it; `form_member` is cleared at the entry of `js_parse_function_decl2`, or every nested function becomes a method with a `<form>` of its own. The identifier after `new` is not rewritten (a control is not a constructor), a bare name is read-only (`Btn1 = ...`, `Btn1++` and `delete Btn1` are refused; `delete Btn1.Tag` is a property), and a runtime name wins over a control of the same name until the two renames the plan asks for. `examples/formscope` is the end-to-end probe; `docs/notes/form-scope-poc.md` has the design and the measurements. |
 
 ## Rebasing on a new upstream release
 
@@ -59,9 +60,10 @@ conflict does happen, these are the places to read first:
 - `JS_CallInternal`: the `this_obj` writes, the `SWITCH` / `BTA_DEBUG_STEP`
   dispatch macros, `debug_table` beside `dispatch_table`, and the
   `case_debug_step` trampoline just before `CASE(OP_invalid)`.
-- the parser: `js_parse_function_decl2` (patches 5 and 6), `js_parse_class`,
-  `js_parse_assign_expr2` (patch 10), `set_object_name`, `json_parse_number`
-  (patch 2).
+- the parser: `js_parse_function_decl2` (patches 5, 6 and 22), `js_parse_class`
+  (patches 6, 7 and 22), `js_parse_assign_expr2` (patch 10), `set_object_name`,
+  `json_parse_number` (patch 2), and patch 22's identifier path in
+  `js_parse_postfix_expr` and its `js_parse_delete` flag.
 
 After a rebase, compile the two preludes with the vendored `qjs` before building
 Bintana -- a broken bytecode emitter shows here first, and names the file:

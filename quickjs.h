@@ -775,6 +775,11 @@ JS_EXTERN void JS_SetSymbolHandler(JSRuntime *rt, JSSymbolHandler *cb,
    this handler once; the parser asks it for every class it meets, by the class
    name as written, and gets NULL when the class has no form.
 
+   `filename` is the name the compile was given -- a project file's path -- so
+   an embedder with two `.form`s of one short class name in different
+   namespaces can answer the one beside the file.  It is NULL when the compile
+   has no file of its own.
+
    The answer is a list of `count` NUL-terminated names owned by the embedder
    and valid for the length of the call; the parser copies what it needs.  A
    class that answers names gets, in every non-static instance method and in
@@ -791,6 +796,7 @@ JS_EXTERN void JS_SetSymbolHandler(JSRuntime *rt, JSSymbolHandler *cb,
 
    With no handler, the parser behaves exactly as before. */
 typedef const char *const *JSFormScopeHandler(JSContext *ctx, JSAtom class_name,
+                                              const char *filename,
                                               int *count, void *opaque);
 JS_EXTERN void JS_SetFormScopeHandler(JSRuntime *rt, JSFormScopeHandler *cb,
                                       void *opaque);

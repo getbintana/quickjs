@@ -1,8 +1,8 @@
 # bintana
 
-A fork of [quickjs-ng](https://github.com/quickjs-ng/quickjs) carrying the twenty-six
+A fork of [quickjs-ng](https://github.com/quickjs-ng/quickjs) carrying the twenty-seven
 patches the [Bintana](https://github.com/getbintana/bintana) runtime needs.
-**Twenty-six patches, one commit each (the fourth has six more), plus this file, on top of `v0.18.0`.** Every patch is marked
+**Twenty-seven patches, one commit each (the fourth has six more), plus this file, on top of `v0.18.0`.** Every patch is marked
 in the source with `Bintana patch`, and Bintana's test suite asserts that each
 one still works -- a patch an upstream change drops does not fail to build, so
 those assertions are the only thing that would say so.
@@ -39,6 +39,7 @@ dropped the cherry-pick, as designed.
 | 24 | `A compile reports a form's bare uses` | `JS_SetFormUseHandler`: the identifier path reports every bare name it resolves to the form scope, with its 1-based line and column, after the shadowing check and only for a name that is really rewritten. `this.Btn`, a local, a static member, a constructor, a string and a comment are not reported. It is what `Application.FormUses(text, class, names)` compiles against a temporary one-class scope for, and what the IDE's control rename moves: a pattern over the file cannot tell a control from a local of the same name. `tests/ide`'s `prefixes` phase renames a control whose handler and bare reference both move, and a local of that name that does not. |
 | 25 | `The form-scope handler can be read back` | `JS_GetFormScopeHandler`: the current handler and its opaque, so a compile that installs a one-class scope puts the project's back when it is done. `Application.CheckSource(text, class, names)` compiles a form's own file under the names its `.form` declares, which is where a bare `Btn = 1` or `delete Btn` is refused before the form loads; the one-class handler lives in `bta_source.c`, the temporary bookkeeping in the runtime's scope is untouched. |
 | 26 | `A for loop cannot assign a form's control` | `js_parse_for_in_of` marks the target of a `for (... of/in ...)` and the identifier path refuses a bare form name there, with *a for loop cannot assign it; write this.Btn if you mean it*: the head is an assignment on every turn, so `for (Btn of ...)` would replace the control each pass. A member (`Btn.Text`), a local and `this.Btn` are unchanged; `tests/widgets`' `CuratedLanguage` and `examples/formscope` assert the refusal. |
+| 27 | `The form scope handler knows the file` | `JSFormScopeHandler` gains `filename`, the name the compile was given: the parser passes its source and `JS_DebugEval` the frame's bytecode file. Two `.form`s with one short class name -- the root `Stepper.form` and `Gadgets/Stepper.form`, both `class Stepper` -- are two candidates, and the runtime answers the one beside the file. Without it the first of the two won and the other class read the wrong controls; the namespace test fails with *Down is not defined* on the root class. |
 
 ## Rebasing on a new upstream release
 

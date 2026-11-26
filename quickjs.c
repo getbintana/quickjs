@@ -9181,9 +9181,13 @@ JSValue JS_DebugEval(JSContext *ctx, int index, const char *expr)
     int                 form_count = 0, form_accepted = 0;
 
     if (b->bta_form_class != JS_ATOM_NULL && ctx->rt->form_scope_handler) {
-        form_names = ctx->rt->form_scope_handler(ctx, b->bta_form_class,
+        const char *file = b->filename != JS_ATOM_NULL
+            ? JS_AtomToCString(ctx, b->filename) : NULL;
+
+        form_names = ctx->rt->form_scope_handler(ctx, b->bta_form_class, file,
                                                  &form_count,
                                                  ctx->rt->form_scope_opaque);
+        JS_FreeCString(ctx, file);
         if (!form_names)
             form_count = 0;
     }
@@ -27198,7 +27202,7 @@ static BtaFormScope *js_form_scope_build(JSParseState *s, JSAtom class_name)
     if (class_name == JS_ATOM_NULL || !rt->form_scope_handler)
         return NULL;
 
-    names = rt->form_scope_handler(s->ctx, class_name, &count,
+    names = rt->form_scope_handler(s->ctx, class_name, s->filename, &count,
                                    rt->form_scope_opaque);
     if (!names || count <= 0)
         return NULL;

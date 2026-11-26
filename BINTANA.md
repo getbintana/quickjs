@@ -1,8 +1,8 @@
 # bintana
 
-A fork of [quickjs-ng](https://github.com/quickjs-ng/quickjs) carrying the twenty-five
+A fork of [quickjs-ng](https://github.com/quickjs-ng/quickjs) carrying the twenty-six
 patches the [Bintana](https://github.com/getbintana/bintana) runtime needs.
-**Twenty-five patches, one commit each (the fourth has six more), plus this file, on top of `v0.18.0`.** Every patch is marked
+**Twenty-six patches, one commit each (the fourth has six more), plus this file, on top of `v0.18.0`.** Every patch is marked
 in the source with `Bintana patch`, and Bintana's test suite asserts that each
 one still works -- a patch an upstream change drops does not fail to build, so
 those assertions are the only thing that would say so.
@@ -38,6 +38,7 @@ dropped the cherry-pick, as designed.
 | 23 | `A debugger expression reads a form's names` | A form method's function bytecode keeps its form class (`JSFunctionBytecode.bta_form_class`), set by the parser and inherited by a function or arrow inside the method. `JS_DebugEval` asks the runtime's form-scope handler for that class's names, reads each off the hidden `<form>` local (or the closure variable a nested function captured), and passes them to the synthetic expression function after the frame's own and outer names -- so `Lbl.Text` in the immediate window is the control, and a local of the same spelling still wins. A frame with no form has no class and pays nothing. `tests/widgets`' `DebuggerForm` stops in a form's `Form_Open` and reads the control three ways. |
 | 24 | `A compile reports a form's bare uses` | `JS_SetFormUseHandler`: the identifier path reports every bare name it resolves to the form scope, with its 1-based line and column, after the shadowing check and only for a name that is really rewritten. `this.Btn`, a local, a static member, a constructor, a string and a comment are not reported. It is what `Application.FormUses(text, class, names)` compiles against a temporary one-class scope for, and what the IDE's control rename moves: a pattern over the file cannot tell a control from a local of the same name. `tests/ide`'s `prefixes` phase renames a control whose handler and bare reference both move, and a local of that name that does not. |
 | 25 | `The form-scope handler can be read back` | `JS_GetFormScopeHandler`: the current handler and its opaque, so a compile that installs a one-class scope puts the project's back when it is done. `Application.CheckSource(text, class, names)` compiles a form's own file under the names its `.form` declares, which is where a bare `Btn = 1` or `delete Btn` is refused before the form loads; the one-class handler lives in `bta_source.c`, the temporary bookkeeping in the runtime's scope is untouched. |
+| 26 | `A for loop cannot assign a form's control` | `js_parse_for_in_of` marks the target of a `for (... of/in ...)` and the identifier path refuses a bare form name there, with *a for loop cannot assign it; write this.Btn if you mean it*: the head is an assignment on every turn, so `for (Btn of ...)` would replace the control each pass. A member (`Btn.Text`), a local and `this.Btn` are unchanged; `tests/widgets`' `CuratedLanguage` and `examples/formscope` assert the refusal. |
 
 ## Rebasing on a new upstream release
 

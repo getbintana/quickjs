@@ -23779,6 +23779,9 @@ typedef struct JSParseState {
     /* ...and true while the operand of `delete` is parsed; `delete Btn1` is
      * refused, `delete Btn1.Tag` is a property of the control like any other. */
     bool form_delete_target;
+    /* ...and true while the target of a `for (... of/in ...)` is parsed:
+     * iterating *into* a control would replace it on every turn. */
+    bool form_for_target;
     int last_line_num;  /* line number of last token */
     int last_col_num;   /* column number of last token */
     int line_num;       /* line number of current offset */
@@ -29146,6 +29149,8 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
             s->form_new_target = false;
             bool is_delete_target = s->form_delete_target;
             s->form_delete_target = false;
+            bool is_for_target = s->form_for_target;
+            s->form_for_target = false;
             int identifier_line_num = s->token.line_num;
             int identifier_col_num =
                 (int)(s->token.ptr - s->line_start) + 1;
@@ -29219,7 +29224,8 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
                          s->token.val <= TOK_DOUBLE_QUESTION_MARK_ASSIGN) ||
                         s->token.val == TOK_INC || s->token.val == TOK_DEC;
 
-                    if (!member_base && (is_delete_target || assign_op)) {
+                    if (!member_base &&
+                        (is_delete_target || assign_op || is_for_target)) {
                         const char *shown = JS_AtomToCString(s->ctx, name);
 
                         if (is_delete_target) {
@@ -29230,6 +29236,14 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
                                                shown, shown);
                             else
                                 js_parse_error(s, "a form's control is not deletable");
+                        } else if (is_for_target) {
+                            if (shown)
+                                js_parse_error(s, "the form's '%s' is read-only: "
+                                               "a for loop cannot assign it; "
+                                               "write this.%s if you mean it",
+                                               shown, shown);
+                            else
+                                js_parse_error(s, "a form's control is read-only");
                         } else {
                             if (shown)
                                 js_parse_error(s, "the form's '%s' is read-only: "
@@ -31275,8 +31289,14 @@ static __exception int js_parse_for_in_of(JSParseState *s, int label_name,
                 return -1;
         } else {
             int lvalue_label;
-            if (js_parse_left_hand_side_expr(s))
+            /* Bintana patch: the head is an assignment target on every turn. */
+            bool saved_for = s->form_for_target;
+            s->form_for_target = true;
+            if (js_parse_left_hand_side_expr(s)) {
+                s->form_for_target = saved_for;
                 return -1;
+            }
+            s->form_for_target = saved_for;
             if (get_lvalue(s, &opcode, &scope, &var_name, &lvalue_label,
                            NULL, false, TOK_FOR))
                 return -1;

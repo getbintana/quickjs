@@ -9509,6 +9509,12 @@ void JS_SetFormScopeHandler(JSRuntime *rt, JSFormScopeHandler *cb, void *opaque)
     rt->form_scope_opaque  = opaque;
 }
 
+void JS_GetFormScopeHandler(JSRuntime *rt, JSFormScopeHandler **cb, void **opaque)
+{
+    *cb     = rt->form_scope_handler;
+    *opaque = rt->form_scope_opaque;
+}
+
 /* Bintana patch: see JS_SetFormUseHandler in quickjs.h.  The parser reports a
  * bare form name as it rewrites it, for a rename that has to move exactly the
  * references the compiler resolved. */

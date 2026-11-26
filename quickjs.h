@@ -794,6 +794,10 @@ typedef const char *const *JSFormScopeHandler(JSContext *ctx, JSAtom class_name,
                                               int *count, void *opaque);
 JS_EXTERN void JS_SetFormScopeHandler(JSRuntime *rt, JSFormScopeHandler *cb,
                                       void *opaque);
+/* ...and what is installed, so a compile that needs a one-class scope can put
+   the project's handler back when it is done. */
+JS_EXTERN void JS_GetFormScopeHandler(JSRuntime *rt, JSFormScopeHandler **cb,
+                                      void **opaque);
 
 /* Bintana patch: every bare name the compiler resolves to a form's scope, at
    the line and column it was written -- what an editor's rename needs to move

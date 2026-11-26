@@ -399,6 +399,10 @@ struct JSRuntime {
      * before a project's first file and NULL in a bare QuickJS. */
     JSFormScopeHandler *form_scope_handler;
     void *form_scope_opaque;
+    /* Bintana patch: see JS_SetFormUseHandler.  Installed for one compile by
+     * the editor's rename, NULL the rest of the time. */
+    JSFormUseHandler *form_use_handler;
+    void *form_use_opaque;
 
     JSPromiseHook *promise_hook;
     void *promise_hook_opaque;
@@ -9503,6 +9507,15 @@ void JS_SetFormScopeHandler(JSRuntime *rt, JSFormScopeHandler *cb, void *opaque)
 {
     rt->form_scope_handler = cb;
     rt->form_scope_opaque  = opaque;
+}
+
+/* Bintana patch: see JS_SetFormUseHandler in quickjs.h.  The parser reports a
+ * bare form name as it rewrites it, for a rename that has to move exactly the
+ * references the compiler resolved. */
+void JS_SetFormUseHandler(JSRuntime *rt, JSFormUseHandler *cb, void *opaque)
+{
+    rt->form_use_handler = cb;
+    rt->form_use_opaque  = opaque;
 }
 
 void JS_DebugStopOnThrow(JSRuntime *rt, bool on)
@@ -29223,6 +29236,14 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
                         JS_FreeAtom(s->ctx, name);
                         return -1;
                     }
+
+                    /* Bintana patch: a rename asked where the references are;
+                     * this is one, and it is a form name and not a local. */
+                    if (s->ctx->rt->form_use_handler)
+                        s->ctx->rt->form_use_handler(s->ctx,
+                                                     s->ctx->rt->form_use_opaque,
+                                                     name, identifier_line_num,
+                                                     identifier_col_num);
 
                     emit_op(s, OP_scope_get_var);
                     emit_atom(s, JS_ATOM_bta_form);

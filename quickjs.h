@@ -795,6 +795,19 @@ typedef const char *const *JSFormScopeHandler(JSContext *ctx, JSAtom class_name,
 JS_EXTERN void JS_SetFormScopeHandler(JSRuntime *rt, JSFormScopeHandler *cb,
                                       void *opaque);
 
+/* Bintana patch: every bare name the compiler resolves to a form's scope, at
+   the line and column it was written -- what an editor's rename needs to move
+   the references without guessing with a pattern.
+
+   Called from the identifier path, after the name is known to be a form name
+   and not shadowed by a local or a parameter; `this.Btn`, a menu item and a
+   name outside a form method are not reported.  The atom is the name as written;
+   the line and column are 1-based, as every other compiler answer here. */
+typedef void JSFormUseHandler(JSContext *ctx, void *opaque, JSAtom name,
+                              int line, int column);
+JS_EXTERN void JS_SetFormUseHandler(JSRuntime *rt, JSFormUseHandler *cb,
+                                    void *opaque);
+
 JS_EXTERN int JS_AddIntrinsicWeakRef(JSContext *ctx);
 JS_EXTERN int JS_AddPerformance(JSContext *ctx);
 JS_EXTERN int JS_AddIntrinsicDOMException(JSContext *ctx);

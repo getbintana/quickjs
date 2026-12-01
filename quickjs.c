@@ -30148,17 +30148,12 @@ static __exception int js_parse_expr_binary(JSParseState *s, int level,
         case 5:
             switch(op) {
             case TOK_EQ:
-                /* Bintana patch 28: refused on the operator itself. */
-                if (s->ctx->rt->curated_syntax)
-                    return js_parse_error(s, "'==' converts its operands "
-                                             "before comparing: write ===");
-                opcode = OP_eq;
+                /* Bintana patch 28: `==` is `===`, so it never converts. */
+                opcode = s->ctx->rt->curated_syntax ? OP_strict_eq : OP_eq;
                 break;
             case TOK_NEQ:
-                if (s->ctx->rt->curated_syntax)   /* Bintana patch 28 */
-                    return js_parse_error(s, "'!=' converts its operands "
-                                             "before comparing: write !==");
-                opcode = OP_neq;
+                /* Bintana patch 28: and `!=` is `!==`. */
+                opcode = s->ctx->rt->curated_syntax ? OP_strict_neq : OP_neq;
                 break;
             case TOK_STRICT_EQ:
                 opcode = OP_strict_eq;

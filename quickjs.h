@@ -818,11 +818,14 @@ typedef void JSFormUseHandler(JSContext *ctx, void *opaque, JSAtom name,
 JS_EXTERN void JS_SetFormUseHandler(JSRuntime *rt, JSFormUseHandler *cb,
                                     void *opaque);
 
-/* Bintana patch 28: the parser refuses three spellings that answer wrong in
-   silence, each with a SyntaxError at the column of the word:
+/* Bintana patch 28: three spellings that answered wrong in silence.
 
-   - `==` and `!=`, which convert their operands before comparing
-     (`0 == ""` is true) -- `===` and `!==` say the same without converting;
+   - `==` and `!=` compile to `===` and `!==`: they no longer convert their
+     operands before comparing (`0 == ""` is false, and so is
+     `null == undefined`).
+
+   And two refused, each with a SyntaxError at the column of the word:
+
    - `__proto__` as an object literal's key (`{ __proto__: p }` sets the
      object's prototype) and as a member after `.` or `?.` (a read answers
      undefined once the accessor is gone, and a write makes an own property

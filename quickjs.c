@@ -403,6 +403,8 @@ struct JSRuntime {
      * the editor's rename, NULL the rest of the time. */
     JSFormUseHandler *form_use_handler;
     void *form_use_opaque;
+    /* Bintana patch 28: see JS_SetCuratedSyntax in quickjs.h. */
+    bool curated_syntax;
 
     JSPromiseHook *promise_hook;
     void *promise_hook_opaque;
@@ -9526,6 +9528,12 @@ void JS_SetFormUseHandler(JSRuntime *rt, JSFormUseHandler *cb, void *opaque)
 {
     rt->form_use_handler = cb;
     rt->form_use_opaque  = opaque;
+}
+
+/* Bintana patch 28: see JS_SetCuratedSyntax in quickjs.h. */
+void JS_SetCuratedSyntax(JSRuntime *rt, bool on)
+{
+    rt->curated_syntax = on;
 }
 
 void JS_DebugStopOnThrow(JSRuntime *rt, bool on)
@@ -26950,9 +26958,22 @@ static __exception int js_parse_object_literal(JSParseState *s)
             goto next;
         }
 
+        /* Bintana patch 28: where the key starts, so a refused `__proto__:`
+           is reported on the key and not on what follows it. */
+        JSParsePos key_pos;
+        js_parse_get_pos(s, &key_pos);
         prop_type = js_parse_property_name(s, &name, true, true, false);
         if (prop_type < 0)
             goto fail;
+
+        if (name == JS_ATOM___proto__ && prop_type == PROP_TYPE_IDENT &&
+            s->token.val == ':' && s->ctx->rt->curated_syntax) {
+            if (js_parse_seek_token(s, &key_pos) == 0)
+                js_parse_error(s, "a __proto__ key sets the object's prototype, "
+                                  "which nothing here chooses -- a class "
+                                  "declares it with extends");
+            goto fail;
+        }
 
         if (prop_type == PROP_TYPE_VAR) {
             /* shortcut for x: x */
@@ -29717,6 +29738,14 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
                 if (!token_is_ident(s->token.val)) {
                     return js_parse_error(s, "expecting field name");
                 }
+                /* Bintana patch 28: `.__proto__` and `?.__proto__`, read or
+                   written.  `o["__proto__"]` is an ordinary key and stays. */
+                if (s->token.u.ident.atom == JS_ATOM___proto__ &&
+                    s->ctx->rt->curated_syntax) {
+                    return js_parse_error(s, "__proto__ is not available: "
+                                             "nothing here reads or chooses "
+                                             "an object's prototype");
+                }
                 if (get_prev_opcode(fd) == OP_get_super) {
                     JSValue val;
                     int ret;
@@ -30119,9 +30148,16 @@ static __exception int js_parse_expr_binary(JSParseState *s, int level,
         case 5:
             switch(op) {
             case TOK_EQ:
+                /* Bintana patch 28: refused on the operator itself. */
+                if (s->ctx->rt->curated_syntax)
+                    return js_parse_error(s, "'==' converts its operands "
+                                             "before comparing: write ===");
                 opcode = OP_eq;
                 break;
             case TOK_NEQ:
+                if (s->ctx->rt->curated_syntax)   /* Bintana patch 28 */
+                    return js_parse_error(s, "'!=' converts its operands "
+                                             "before comparing: write !==");
                 opcode = OP_neq;
                 break;
             case TOK_STRICT_EQ:
@@ -31149,6 +31185,12 @@ static int is_using(JSParseState *s, bool is_for_of)
         }
         if (js_parse_seek_token(s, &pos))
             res = -1;
+        /* Bintana patch 28: every road to a UsingDeclaration asks this, so
+           the refusal is here, back on the word.  `using` as a plain name
+           is still a name. */
+        if (res > 0 && s->ctx->rt->curated_syntax)
+            return js_parse_error(s, "using is not available: nothing here is "
+                                     "disposable -- call Close() in a finally");
     }
     return res;
 }

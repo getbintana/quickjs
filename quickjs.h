@@ -818,6 +818,23 @@ typedef void JSFormUseHandler(JSContext *ctx, void *opaque, JSAtom name,
 JS_EXTERN void JS_SetFormUseHandler(JSRuntime *rt, JSFormUseHandler *cb,
                                     void *opaque);
 
+/* Bintana patch 28: the parser refuses three spellings that answer wrong in
+   silence, each with a SyntaxError at the column of the word:
+
+   - `==` and `!=`, which convert their operands before comparing
+     (`0 == ""` is true) -- `===` and `!==` say the same without converting;
+   - `__proto__` as an object literal's key (`{ __proto__: p }` sets the
+     object's prototype) and as a member after `.` or `?.` (a read answers
+     undefined once the accessor is gone, and a write makes an own property
+     called `__proto__`);
+   - a `using` declaration, for an embedder that publishes no disposable
+     value and no `Symbol.dispose` to make one.
+
+   Off by default, so a bare QuickJS and its own tests parse JavaScript as
+   written; the switch is the runtime's, not a context's, because every
+   compile on the runtime is the same language. */
+JS_EXTERN void JS_SetCuratedSyntax(JSRuntime *rt, bool on);
+
 JS_EXTERN int JS_AddIntrinsicWeakRef(JSContext *ctx);
 JS_EXTERN int JS_AddPerformance(JSContext *ctx);
 JS_EXTERN int JS_AddIntrinsicDOMException(JSContext *ctx);

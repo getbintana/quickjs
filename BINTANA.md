@@ -1,8 +1,8 @@
 # bintana
 
-A fork of [quickjs-ng](https://github.com/quickjs-ng/quickjs) carrying the twenty-seven
+A fork of [quickjs-ng](https://github.com/quickjs-ng/quickjs) carrying the twenty-eight
 patches the [Bintana](https://github.com/getbintana/bintana) runtime needs.
-**Twenty-seven patches, one commit each (the fourth has six more), plus this file, on top of `v0.18.0`.** Every patch is marked
+**Twenty-eight patches, one commit each (the fourth has six more), plus this file, on top of `v0.18.0`.** Every patch is marked
 in the source with `Bintana patch`, and Bintana's test suite asserts that each
 one still works -- a patch an upstream change drops does not fail to build, so
 those assertions are the only thing that would say so.
@@ -40,6 +40,7 @@ dropped the cherry-pick, as designed.
 | 25 | `The form-scope handler can be read back` | `JS_GetFormScopeHandler`: the current handler and its opaque, so a compile that installs a one-class scope puts the project's back when it is done. `Application.CheckSource(text, class, names)` compiles a form's own file under the names its `.form` declares, which is where a bare `Btn = 1` or `delete Btn` is refused before the form loads; the one-class handler lives in `bta_source.c`, the temporary bookkeeping in the runtime's scope is untouched. |
 | 26 | `A for loop cannot assign a form's control` | `js_parse_for_in_of` marks the target of a `for (... of/in ...)` and the identifier path refuses a bare form name there, with *a for loop cannot assign it; write this.Btn if you mean it*: the head is an assignment on every turn, so `for (Btn of ...)` would replace the control each pass. A member (`Btn.Text`), a local and `this.Btn` are unchanged; `tests/widgets`' `CuratedLanguage` and `FormScope` assert the refusal. |
 | 27 | `The form scope handler knows the file` | `JSFormScopeHandler` gains `filename`, the name the compile was given: the parser passes its source and `JS_DebugEval` the frame's bytecode file. Two `.form`s with one short class name -- the root `Stepper.form` and `Gadgets/Stepper.form`, both `class Stepper` -- are two candidates, and the runtime answers the one beside the file. Without it the first of the two won and the other class read the wrong controls; the namespace test fails with *Down is not defined* on the root class. |
+| 28 | `Refuse ==, __proto__ and using on request` | `JS_SetCuratedSyntax(rt, true)` turns on three parser refusals, each a SyntaxError at the column of the word: `==`/`!=` in `js_parse_expr_binary` (they convert their operands; the message names `===`/`!==`); `__proto__` as an object literal's non-computed key (`OP_set_proto` is `setPrototypeOf` by syntax, and survived the accessor's deletion; reported on the key by seeking back to it) and after `.` or `?.`; and a `using` declaration, in `is_using`, which every road to one asks (nothing Bintana hands out is disposable, and with `Symbol` gone a program cannot make anything that is). **Off by default, unlike 5 and 13**: `==` is in nearly every upstream test, so unconditional it would end `make test` as a check on a rebase. On the runtime, so every compile on it -- a source check, a debugger expression, a worker -- is the same language. `tests/widgets`' `CuratedLanguage` asserts each refusal and its column. |
 
 ## Rebasing on a new upstream release
 

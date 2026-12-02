@@ -30960,12 +30960,29 @@ static __exception int js_parse_block(JSParseState *s)
 }
 
 /* allowed parse_flags: PF_IN_ACCEPTED */
+/* Bintana patch 28: `var` -- function scope, hoisting, a second declaration
+   of the same name accepted -- is refused where it declares; `let` and
+   `const` are the language's two words. Asked at the word where the caller
+   still stands on it (a statement, a for head), so the error points at
+   `var`; js_parse_var asks again for the road that has already read past
+   it (`export var`), which points at the name instead. */
+static int js_refuse_var(JSParseState *s, int tok)
+{
+    if (tok == TOK_VAR && s->ctx->rt->curated_syntax)
+        return js_parse_error(s, "var is not available: use let, or const for "
+                                 "a name that does not change");
+    return 0;
+}
+
 static __exception int js_parse_var(JSParseState *s, int parse_flags, int tok,
                                     bool export_flag)
 {
     JSContext *ctx = s->ctx;
     JSFunctionDef *fd = s->cur_func;
     JSAtom name = JS_ATOM_NULL;
+
+    if (js_refuse_var(s, tok))
+        return -1;
 
     for (;;) {
         if (s->token.val == TOK_IDENT) {
@@ -31264,6 +31281,8 @@ static __exception int js_parse_for_in_of(JSParseState *s, int label_name,
             tok = TOK_USING;
     }
     if (tok == TOK_VAR || tok == TOK_LET || tok == TOK_CONST || tok == TOK_USING) {
+        if (js_refuse_var(s, tok))
+            return -1;
         if (next_token(s))
             return -1;
 
@@ -31665,6 +31684,8 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
         }
         /* fall thru */
     case TOK_VAR:
+        if (js_refuse_var(s, tok))  /* at the word, before it is read past */
+            goto fail;
         if (next_token(s))
             goto fail;
         if (js_parse_var(s, PF_IN_ACCEPTED, tok, /*export_flag*/false))
@@ -31879,6 +31900,8 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
                     int pf = 0;
                     if (tok == TOK_USING && is_async)
                         pf |= PF_AWAIT_USING;
+                    if (js_refuse_var(s, tok))
+                        goto fail;
                     if (next_token(s))
                         goto fail;
                     if (js_parse_var(s, pf, tok, /*export_flag*/false))

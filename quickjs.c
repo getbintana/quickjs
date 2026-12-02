@@ -40294,6 +40294,8 @@ static __exception int js_parse_function_decl2(JSParseState *s,
         while (s->token.val != ')') {
             JSAtom name;
             bool rest = false;
+            /* Bintana patch 8: whether *this* parameter has a default. */
+            bool own_default = false;
             int idx, has_initializer;
 
 
@@ -40364,6 +40366,7 @@ static __exception int js_parse_function_decl2(JSParseState *s,
 
                     fd->has_simple_parameter_list = false;
                     has_opt_arg = true;
+                    own_default = true;
 
                     if (next_token(s))
                         goto fail;
@@ -40409,7 +40412,13 @@ static __exception int js_parse_function_decl2(JSParseState *s,
                  * reported `a,...[rest]` -- a rest that takes nothing, which is
                  * the opposite of what it is.  A declaration's spelling for one
                  * is `...rest`. */
-                js_report_param(s, fd, name, rest ? false : has_opt_arg, rest);
+                /* **`[name]` is a parameter with a default of its own**, not
+                 * every one after the first that has one: `Function.length`
+                 * stops there, but `Probe(options = undefined, callback)` is an
+                 * optional `options` and a callback that is not, and
+                 * `([options], [callback])` said the callback could be left
+                 * out. */
+                js_report_param(s, fd, name, rest ? false : own_default, rest);
             } else {
                 js_parse_error(s, "missing formal parameter");
                 goto fail;

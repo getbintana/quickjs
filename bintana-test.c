@@ -141,10 +141,71 @@ static void symbol_params(void)
     JS_FreeRuntime(rt);
 }
 
+static const char module_text[] =
+    "export let a = 1; export function f(x) { return x + a }";
+
+static JSValue compile_module(JSContext *ctx)
+{
+    JSValue v = JS_Eval(ctx, module_text, strlen(module_text), "m.js",
+                        JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+    CHECK(!JS_IsException(v));
+    return v;
+}
+
+static int64_t live_blocks(JSRuntime *rt)
+{
+    JSMemoryUsage usage;
+
+    JS_RunGC(rt);
+    JS_ComputeMemoryUsage(rt, &usage);
+    return usage.malloc_count;
+}
+
+/* Patch 14: a module compiled only to be looked at leaves nothing behind. */
+static void unevaluated_module(void)
+{
+    JSRuntime *rt = JS_NewRuntime();
+    JSContext *ctx = JS_NewContext(rt);
+    int64_t before;
+    int i;
+
+    JS_FreeUnevaluatedModule(ctx, compile_module(ctx));
+    before = live_blocks(rt);
+    for (i = 0; i < 100; i++)
+        JS_FreeUnevaluatedModule(ctx, compile_module(ctx));
+    CHECK(live_blocks(rt) == before);
+    JS_FreeContext(ctx);
+    JS_FreeRuntime(rt);
+}
+
+/* Patch 14: one that was evaluated stays the context's, and goes with it. */
+static void evaluated_module(void)
+{
+    JSRuntime *rt = JS_NewRuntime();
+    int64_t before = 0;
+    int i;
+
+    for (i = 0; i < 10; i++) {
+        JSContext *ctx = JS_NewContext(rt);
+        JSValue v = compile_module(ctx);
+        JSValue r = JS_EvalFunction(ctx, JS_DupValue(ctx, v));
+        CHECK(!JS_IsException(r));
+        JS_FreeValue(ctx, r);
+        JS_FreeUnevaluatedModule(ctx, v);
+        JS_FreeContext(ctx);
+        if (i == 0)
+            before = live_blocks(rt);
+    }
+    CHECK(live_blocks(rt) == before);
+    JS_FreeRuntime(rt);
+}
+
 int main(void)
 {
     debugger_this();
     module_detect();
     symbol_params();
+    unevaluated_module();
+    evaluated_module();
     return 0;
 }

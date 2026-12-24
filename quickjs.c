@@ -66069,6 +66069,7 @@ uintptr_t js_std_cmd(int cmd, ...) {
 #include "bintana/debug.inc"    /* Bintana patch 4 */
 #include "bintana/refuse.inc"   /* Bintana patch 5 */
 #include "bintana/symbols.inc"  /* Bintana patch 6 */
+#include "bintana/compile.inc"  /* Bintana patch 14 */
 
 #undef malloc
 #undef free

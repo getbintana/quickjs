@@ -1541,6 +1541,30 @@ JS_EXTERN JSValue JS_GetModuleNamespace(JSContext *ctx, JSModuleDef *m);
    is freed as JS_FreeValue would.  Takes `val` in every case.  The caller
    promises that nothing imports an unlinked one. */
 JS_EXTERN void JS_FreeUnevaluatedModule(JSContext *ctx, JSValue val);
+/* Bintana patch 16: the free names a compile uses -- every name its code looks
+   up in the global scope because nothing in the file binds it -- each with the
+   line it is used on, once per use, in no particular order.  `compiled` is what
+   JS_Eval with JS_EVAL_FLAG_COMPILE_ONLY handed back, a script's function or a
+   module.  A name the file declares at its own top level is free in a script
+   (a script's top level is the global scope) and bound in a module; an
+   imported name is bound.  The atom is borrowed for the length of the call. */
+typedef void JSFreeNameHandler(JSContext *ctx, JSAtom name, int line,
+                               void *opaque);
+JS_EXTERN void JS_EnumFreeNames(JSContext *ctx, JSValueConst compiled,
+                                JSFreeNameHandler *cb, void *opaque);
+/* Bintana patch 16: the names a compiled module declares at its own top level --
+   what it may keep to itself, exported or not -- reported through the handler
+   of JS_EnumFreeNames with line 0.  Nothing for a script, whose top level is
+   the global scope's, nor for an import, which is another module's binding. */
+JS_EXTERN void JS_EnumModuleDeclarations(JSContext *ctx, JSValueConst compiled,
+                                         JSFreeNameHandler *cb, void *opaque);
+/* Bintana patch 16: JS_EnumFreeNames with a choice.  JS_FREE_NAMES_SKIP_TYPEOF
+   leaves out a `typeof X` -- the one read that asks whether a name exists
+   rather than needing it to. */
+#define JS_FREE_NAMES_SKIP_TYPEOF 1
+JS_EXTERN void JS_EnumFreeNamesFlags(JSContext *ctx, JSValueConst compiled,
+                                     int flags, JSFreeNameHandler *cb,
+                                     void *opaque);
 
 /* associate a JSValue to a C module */
 JS_EXTERN int JS_SetModulePrivateValue(JSContext *ctx, JSModuleDef *m, JSValue val);

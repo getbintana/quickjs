@@ -25883,6 +25883,7 @@ static __exception int js_parse_object_literal(JSParseState *s)
         start_ptr = s->token.ptr;
         start_line = s->token.line_num;
         start_col = s->token.col_num;
+        BtaMark key = bta_mark(s);             /* Bintana patch 28 */
         doc = bta_literal_doc(s, owner, start_line); /* Bintana patch 6 */
 
         if (s->token.val == TOK_ELLIPSIS) {
@@ -25946,6 +25947,8 @@ static __exception int js_parse_object_literal(JSParseState *s)
             }
             emit_u8(s, op_flags | OP_DEFINE_METHOD_ENUMERABLE);
         } else {
+            if (s->token.val == ':' && bta_refuse_proto_key(s, name, &key))
+                goto fail;                     /* Bintana patch 28 */
             if (js_parse_expect(s, ':'))
                 goto fail;
             if (js_parse_assign_expr(s))
@@ -28329,6 +28332,8 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
                 if (!token_is_ident(s->token.val)) {
                     return js_parse_error(s, "expecting field name");
                 }
+                if (bta_refuse_proto_member(s))
+                    return -1;                 /* Bintana patch 28 */
                 if (get_prev_opcode(fd) == OP_get_super) {
                     JSValue val;
                     int ret;
@@ -28725,10 +28730,12 @@ static __exception int js_parse_expr_binary(JSParseState *s, int level,
         case 5:
             switch(op) {
             case TOK_EQ:
-                opcode = OP_eq;
+                /* Bintana patch 28: `==` is `===`, so it never converts. */
+                opcode = s->ctx->rt->bta.curated ? OP_strict_eq : OP_eq;
                 break;
             case TOK_NEQ:
-                opcode = OP_neq;
+                /* Bintana patch 28 */
+                opcode = s->ctx->rt->bta.curated ? OP_strict_neq : OP_neq;
                 break;
             case TOK_STRICT_EQ:
                 opcode = OP_strict_eq;
@@ -29475,6 +29482,9 @@ static __exception int js_parse_var(JSParseState *s, int parse_flags, int tok,
     JSFunctionDef *fd = s->cur_func;
     JSAtom name = JS_ATOM_NULL;
 
+    if (bta_refuse_var(s, tok))
+        return -1;                             /* Bintana patch 28 */
+
     for (;;) {
         if (s->token.val == TOK_IDENT) {
             if (s->token.u.ident.is_reserved) {
@@ -29679,6 +29689,8 @@ static int is_using(JSParseState *s, bool is_for_of)
         }
         if (js_parse_seek_token(s, &pos))
             res = -1;
+        if (res > 0 && bta_refuse_using(s))
+            return -1;                         /* Bintana patch 28 */
     }
     return res;
 }
@@ -29761,6 +29773,8 @@ static __exception int js_parse_for_in_of(JSParseState *s, int label_name,
             tok = TOK_USING;
     }
     if (tok == TOK_VAR || tok == TOK_LET || tok == TOK_CONST || tok == TOK_USING) {
+        if (bta_refuse_var(s, tok))
+            return -1;                         /* Bintana patch 28 */
         if (next_token(s))
             return -1;
 
@@ -30155,6 +30169,8 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
         }
         /* fall thru */
     case TOK_VAR:
+        if (bta_refuse_var(s, tok))
+            goto fail;                         /* Bintana patch 28 */
         if (next_token(s))
             goto fail;
         if (js_parse_var(s, PF_IN_ACCEPTED, tok, /*export_flag*/false))
@@ -30369,6 +30385,8 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
                     int pf = 0;
                     if (tok == TOK_USING && is_async)
                         pf |= PF_AWAIT_USING;
+                    if (bta_refuse_var(s, tok))
+                        goto fail;             /* Bintana patch 28 */
                     if (next_token(s))
                         goto fail;
                     if (js_parse_var(s, pf, tok, /*export_flag*/false))

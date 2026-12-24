@@ -42,6 +42,7 @@ typedef struct BtaRuntime {
     void *form_scope_opaque;
     JSFormUseHandler *form_use;                 /* ...this one, for one compile */
     void *form_use_opaque;
+    bool curated;                               /* Bintana patch 28 */
 } BtaRuntime;
 
 /* In JSStackFrame.  See bta_frame_init. */
@@ -182,6 +183,12 @@ static int bta_refuse_async(struct JSParseState *s);
 static int bta_refuse_await(struct JSParseState *s);
 static int bta_refuse_import(struct JSParseState *s);
 static bool bta_refusal_message(const char *msg);
+
+/* Bintana patch 28 (refuse.inc): -1 when the switch is on and the word is refused */
+static int bta_refuse_var(struct JSParseState *s, int tok);
+static int bta_refuse_using(struct JSParseState *s);
+static int bta_refuse_proto_key(struct JSParseState *s, JSAtom name, const BtaMark *key);
+static int bta_refuse_proto_member(struct JSParseState *s);
 
 /* Bintana patch 6 (symbols.inc).  All of it is nothing without a handler. */
 static void bta_doc_comment(struct JSParseState *s, const uint8_t *end);

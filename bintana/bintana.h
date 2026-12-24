@@ -133,6 +133,10 @@ static void bta_free_bytecode(JSRuntime *rt, struct JSFunctionBytecode *b);
 static const char *bta_reference_hint(JSContext *ctx, const char *name,
                                       char *buf, size_t size);
 
+/* Bintana patch 21 (errors.inc) */
+static JSValue bta_throw_not_callable(JSContext *ctx, JSValueConst func_obj,
+                                      int argc, JSValueConst *argv);
+
 #ifndef QJS_DISABLE_PARSER
 /* Shared by the parser's patches (common.inc) */
 static BtaMark bta_mark(struct JSParseState *s);

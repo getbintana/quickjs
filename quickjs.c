@@ -18653,7 +18653,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
         call_func = rt->class_array[p->class_id].call;
         if (!call_func) {
         not_a_function:
-            return JS_ThrowTypeErrorNotAFunction(caller_ctx);
+            return bta_throw_not_callable(caller_ctx, func_obj, argc, argv); /* Bintana patch 21 */
         }
         return call_func(caller_ctx, func_obj, this_obj, argc,
                          argv, flags);
@@ -37528,17 +37528,19 @@ static __exception int ss_check(JSContext *ctx, StackSizeState *s,
     return 0;
 }
 
-static __exception int compute_stack_size(JSContext *ctx,
-                                          JSFunctionDef *fd,
-                                          int *pstack_size)
+/* Bintana patch 21: the walk that sizes a function's stack also answers how
+   deep the stack is before every instruction, and a failed call needs
+   exactly that to find what it was calling (bintana/errors.inc). `plevels`
+   NULL frees the table as before; otherwise the caller frees it. */
+static __exception int js_stack_levels(JSContext *ctx,
+                                       const uint8_t *bc_buf, int bc_len,
+                                       int *pstack_size, uint16_t **plevels)
 {
     StackSizeState s_s, *s = &s_s;
     int i, diff, n_pop, pos_next, stack_len, pos, op, catch_pos, catch_level;
     const JSOpCode *oi;
-    const uint8_t *bc_buf;
 
-    bc_buf = fd->byte_code.buf;
-    s->bc_len = fd->byte_code.size;
+    s->bc_len = bc_len;
     /* bc_len > 0 */
     s->stack_level_tab = js_malloc(ctx, sizeof(s->stack_level_tab[0]) *
                                    s->bc_len);
@@ -37713,7 +37715,10 @@ static __exception int compute_stack_size(JSContext *ctx,
     }
     js_free(ctx, s->pc_stack);
     js_free(ctx, s->catch_pos_tab);
-    js_free(ctx, s->stack_level_tab);
+    if (plevels)
+        *plevels = s->stack_level_tab;
+    else
+        js_free(ctx, s->stack_level_tab);
     *pstack_size = s->stack_len_max;
     return 0;
  fail:
@@ -37722,6 +37727,14 @@ static __exception int compute_stack_size(JSContext *ctx,
     js_free(ctx, s->stack_level_tab);
     *pstack_size = 0;
     return -1;
+}
+
+static __exception int compute_stack_size(JSContext *ctx,
+                                          JSFunctionDef *fd,
+                                          int *pstack_size)
+{
+    return js_stack_levels(ctx, fd->byte_code.buf, fd->byte_code.size,
+                           pstack_size, NULL);
 }
 
 static int add_module_variables(JSContext *ctx, JSFunctionDef *fd)

@@ -16,6 +16,12 @@ struct JSFunctionBytecode;
 struct JSFunctionDef;
 struct JSParseState;
 
+/* Bintana patch 6: a piece of the source, which outlives the parse: nothing is copied until
+ * it is reported, and there is nothing to free.  No `start` is no piece. */
+typedef struct BtaSpan {
+    const uint8_t *start, *end;
+} BtaSpan;
+
 /* Where a token starts, for an error about it once the parser is past it. */
 typedef struct BtaMark {
     const uint8_t *ptr, *line_start;
@@ -28,6 +34,8 @@ typedef struct BtaRuntime {
     JSDebugHandler *debug;                      /* Bintana patch 4 */
     void *debug_opaque;
     bool debug_on_throw;
+    JSSymbolHandler *symbol;                    /* Bintana patch 6: for one compile */
+    void *symbol_opaque;
 } BtaRuntime;
 
 /* In JSStackFrame.  See bta_frame_init. */
@@ -58,11 +66,54 @@ typedef struct BtaBytecode {
 
 /* In JSFunctionDef, zeroed with it. */
 typedef struct BtaFunctionDef {
+    /* Bintana patch 6: the function's own parameter list, in the spelling a
+     * declaration uses.  **It lives on the function and not on the parse
+     * state**, because a list is read before the body and reported after it,
+     * and everything in between -- an arrow in the body, a function in a
+     * default value -- is a function with a list of its own. */
+    char params[256];
+    int params_len;
 } BtaFunctionDef;
 
 /* In JSParseState, zeroed with it. */
 typedef struct BtaParse {
+    /* Bintana patch 6: the last JSDoc comment the lexer skipped, and the line it
+     * ended on, until a declaration takes it. */
+    BtaSpan doc;
+    int doc_line;
+    /* An anonymous class waiting for the assignment that names it: its line, 0
+     * for none, and its documentation. */
+    int class_line;
+    BtaSpan class_doc;
+    /* The target of the top-level assignment whose right side is the object
+     * literal about to be parsed (`GLOBAL.Settings = { ... }`).  Taken by the
+     * literal it is meant for, so one nested in it owns nothing. */
+    BtaSpan owner;
 } BtaParse;
+
+/* Bintana patch 6: one class, one function and one assignment being parsed. */
+typedef struct BtaClass {
+    int line, member_line;
+    BtaSpan doc, member_doc;
+    JSAtom base;                /* the name in its `extends` */
+    bool reported;
+} BtaClass;
+
+typedef struct BtaFunction {
+    int line;
+    BtaSpan doc;
+    bool top;                   /* declared at the top level, not reported yet */
+} BtaFunction;
+
+typedef struct BtaAssign {
+    bool top;
+    int line;
+    BtaSpan target, doc;
+} BtaAssign;
+
+typedef struct BtaModuleMark {
+    int exports, stars, imports, line;
+} BtaModuleMark;
 
 /* Bintana patch 1 (arith.inc) */
 static int bta_arith(JSContext *ctx, JSValue *sp, int op);
@@ -89,6 +140,43 @@ static int bta_refuse_async(struct JSParseState *s);
 static int bta_refuse_await(struct JSParseState *s);
 static int bta_refuse_import(struct JSParseState *s);
 static bool bta_refusal_message(const char *msg);
+
+/* Bintana patch 6 (symbols.inc).  All of it is nothing without a handler. */
+static void bta_doc_comment(struct JSParseState *s, const uint8_t *end);
+static void bta_variable(struct JSParseState *s, JSAtom name);
+static void bta_name_class(struct JSParseState *s, JSAtom name);
+
+static BtaSpan bta_literal_owner(struct JSParseState *s);
+static BtaSpan bta_literal_doc(struct JSParseState *s, BtaSpan owner, int line);
+static void bta_literal_member(struct JSParseState *s, BtaSpan owner, BtaSpan doc,
+                               JSAtom name, int prop_type, int line);
+
+static void bta_assign_begin(struct JSParseState *s, BtaAssign *a);
+static void bta_assign_target(struct JSParseState *s, BtaAssign *a);
+static void bta_assign_value(struct JSParseState *s, BtaAssign *a, int op);
+static void bta_assign_end(struct JSParseState *s, BtaAssign *a, JSAtom name);
+
+static void bta_class_begin(struct JSParseState *s, BtaClass *c);
+static void bta_class_named(struct JSParseState *s, BtaClass *c, JSAtom name);
+static void bta_class_extends(struct JSParseState *s, BtaClass *c);
+static void bta_class_body(struct JSParseState *s, BtaClass *c, JSAtom name);
+static void bta_class_member(struct JSParseState *s, BtaClass *c);
+static void bta_class_report(struct JSParseState *s, BtaClass *c, JSSymbolKind kind,
+                             JSAtom name, JSAtom class_name, struct JSFunctionDef *fd);
+static void bta_class_unnamed(struct JSParseState *s, BtaClass *c);
+static void bta_class_end(struct JSParseState *s, BtaClass *c, JSAtom name);
+
+static void bta_function_begin(struct JSParseState *s, BtaFunction *f,
+                               int func_type, int line);
+static void bta_param(struct JSParseState *s, struct JSFunctionDef *fd, JSAtom name,
+                      bool optional, bool rest);
+static void bta_function_params(struct JSParseState *s, BtaFunction *f,
+                                struct JSFunctionDef *fd);
+static void bta_function_end(struct JSParseState *s, BtaFunction *f,
+                             struct JSFunctionDef *fd, int end_line);
+
+static BtaModuleMark bta_module_mark(struct JSParseState *s);
+static void bta_module_report(struct JSParseState *s, const BtaModuleMark *before);
 #endif /* QJS_DISABLE_PARSER */
 
 #endif /* BINTANA_H */

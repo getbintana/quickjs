@@ -23693,6 +23693,7 @@ static __exception int next_token(JSParseState *s)
                     goto fail;
                 }
                 if (p[0] == '*' && p[1] == '/') {
+                    bta_doc_comment(s, p);     /* Bintana patch 6 */
                     p += 2;
                     break;
                 }
@@ -25780,6 +25781,7 @@ static void set_object_name(JSParseState *s, JSAtom name)
         put_u32(fd->byte_code.buf + define_class_pos + 1,
                 JS_DupAtom(s->ctx, name));
         fd->last_opcode_pos = -1;
+        bta_name_class(s, name);               /* Bintana patch 6 */
     }
 }
 
@@ -25810,6 +25812,7 @@ static __exception int js_parse_object_literal(JSParseState *s)
     const uint8_t *start_ptr;
     int start_line, start_col, prop_type;
     bool has_proto;
+    BtaSpan owner = bta_literal_owner(s), doc; /* Bintana patch 6 */
 
     if (next_token(s))
         goto fail;
@@ -25821,6 +25824,7 @@ static __exception int js_parse_object_literal(JSParseState *s)
         start_ptr = s->token.ptr;
         start_line = s->token.line_num;
         start_col = s->token.col_num;
+        doc = bta_literal_doc(s, owner, start_line); /* Bintana patch 6 */
 
         if (s->token.val == TOK_ELLIPSIS) {
             if (next_token(s))
@@ -25868,6 +25872,7 @@ static __exception int js_parse_object_literal(JSParseState *s)
             if (js_parse_function_decl(s, func_type, func_kind, JS_ATOM_NULL,
                                        start_ptr, start_line, start_col))
                 goto fail;
+            bta_literal_member(s, owner, doc, name, prop_type, start_line); /* Bintana patch 6 */
             if (name == JS_ATOM_NULL) {
                 emit_op(s, OP_define_method_computed);
             } else {
@@ -25886,6 +25891,7 @@ static __exception int js_parse_object_literal(JSParseState *s)
                 goto fail;
             if (js_parse_assign_expr(s))
                 goto fail;
+            bta_literal_member(s, owner, doc, name, prop_type, start_line); /* Bintana patch 6 */
             if (name == JS_ATOM_NULL) {
                 set_object_name_computed(s);
                 emit_op(s, OP_define_array_el);
@@ -26125,6 +26131,9 @@ static __exception int js_parse_class(JSParseState *s, bool is_class_expr,
     const uint8_t *class_start_ptr = s->token.ptr;
     const uint8_t *start_ptr;
     ClassFieldsDef class_fields[2];
+    BtaClass bta;                              /* Bintana patch 6 */
+
+    bta_class_begin(s, &bta);
 
     /* classes are parsed and executed in strict mode */
     is_strict_mode = fd->is_strict_mode;
@@ -26143,6 +26152,7 @@ static __exception int js_parse_class(JSParseState *s, bool is_class_expr,
         js_parse_error(s, "class statement requires a name");
         goto fail;
     }
+    bta_class_named(s, &bta, class_name);      /* Bintana patch 6 */
     if (!is_class_expr) {
         if (class_name == JS_ATOM_NULL)
             class_var_name = JS_ATOM__default_; /* export default */
@@ -26157,11 +26167,14 @@ static __exception int js_parse_class(JSParseState *s, bool is_class_expr,
         class_flags = JS_DEFINE_CLASS_HAS_HERITAGE;
         if (next_token(s))
             goto fail;
+        bta_class_extends(s, &bta);            /* Bintana patch 6 */
         if (js_parse_left_hand_side_expr(s))
             goto fail;
     } else {
         emit_op(s, OP_undefined);
     }
+
+    bta_class_body(s, &bta, class_name);       /* Bintana patch 6 */
 
     /* add a 'const' definition for the class name */
     if (class_name != JS_ATOM_NULL) {
@@ -26269,6 +26282,7 @@ static __exception int js_parse_class(JSParseState *s, bool is_class_expr,
         if (is_static)
             emit_op(s, OP_swap);
         start_ptr = s->token.ptr;
+        bta_class_member(s, &bta);             /* Bintana patch 6 */
         if (prop_type < 0) {
             prop_type = js_parse_property_name(s, &name, true, false, true);
             if (prop_type < 0)
@@ -26318,6 +26332,10 @@ static __exception int js_parse_class(JSParseState *s, bool is_class_expr,
                                         s->token.col_num,
                                         JS_PARSE_EXPORT_NONE, &method_fd))
                 goto fail;
+            bta_class_report(s, &bta, is_static     /* Bintana patch 6 */
+                ? (is_set ? JS_SYMBOL_STATIC_SETTER : JS_SYMBOL_STATIC_GETTER)
+                : (is_set ? JS_SYMBOL_SETTER : JS_SYMBOL_GETTER),
+                name, class_name, method_fd);
             if (is_private) {
                 method_fd->need_home_object = true; /* needed for brand check */
                 emit_op(s, OP_set_home_object);
@@ -26360,6 +26378,8 @@ static __exception int js_parse_class(JSParseState *s, bool is_class_expr,
                 js_parse_error(s, "invalid field name");
                 goto fail;
             }
+            if (class_name != JS_ATOM_NULL && !is_private && !is_static)
+                bta_class_report(s, &bta, JS_SYMBOL_FIELD, name, class_name, NULL); /* Bintana patch 6 */
 
             if (is_private) {
                 if (find_private_class_field(ctx, fd, name,
@@ -26473,6 +26493,9 @@ static __exception int js_parse_class(JSParseState *s, bool is_class_expr,
                                         s->token.col_num,
                                         JS_PARSE_EXPORT_NONE, &method_fd))
                 goto fail;
+            bta_class_report(s, &bta,          /* Bintana patch 6 */
+                             is_static ? JS_SYMBOL_STATIC : JS_SYMBOL_METHOD,
+                             name, class_name, method_fd);
             if (func_type == JS_PARSE_FUNC_DERIVED_CLASS_CONSTRUCTOR ||
                 func_type == JS_PARSE_FUNC_CLASS_CONSTRUCTOR) {
                 ctor_fd = method_fd;
@@ -26615,6 +26638,7 @@ static __exception int js_parse_class(JSParseState *s, bool is_class_expr,
                executed */
             emit_op(s, OP_set_class_name);
             emit_u32(s, fd->last_opcode_pos + 1 - define_class_offset);
+            bta_class_unnamed(s, &bta);        /* Bintana patch 6 */
         }
     }
 
@@ -26626,11 +26650,13 @@ static __exception int js_parse_class(JSParseState *s, bool is_class_expr,
             goto fail;
     }
 
+    bta_class_end(s, &bta, class_name);        /* Bintana patch 6 */
     JS_FreeAtom(ctx, class_name);
     JS_FreeAtom(ctx, class_var_name);
     fd->is_strict_mode = is_strict_mode;
     return 0;
  fail:
+    bta_class_end(s, &bta, class_name);        /* Bintana patch 6 */
     JS_FreeAtom(ctx, name);
     JS_FreeAtom(ctx, class_name);
     JS_FreeAtom(ctx, class_var_name);
@@ -27087,6 +27113,7 @@ static __exception int js_define_var(JSParseState *s, JSAtom name, int tok)
     }
     if (define_var(s, fd, name, var_def_type) < 0)
         return -1;
+    bta_variable(s, name);                     /* Bintana patch 6 */
     return 0;
 }
 
@@ -28971,8 +28998,11 @@ static __exception int js_parse_assign_expr2(JSParseState *s, int parse_flags)
         /* name0 is used to check for OP_set_name pattern, not duplicated */
         name0 = s->token.u.ident.atom;
     }
+    BtaAssign bta;                             /* Bintana patch 6 */
+    bta_assign_begin(s, &bta);
     if (js_parse_cond_expr(s, parse_flags))
         return -1;
+    bta_assign_target(s, &bta);                /* Bintana patch 6 */
 
     op = s->token.val;
     if (op == '=' || (op >= TOK_MUL_ASSIGN && op <= TOK_POW_ASSIGN)) {
@@ -28982,12 +29012,14 @@ static __exception int js_parse_assign_expr2(JSParseState *s, int parse_flags)
         if (get_lvalue(s, &opcode, &scope, &name, &label, NULL, (op != '='), op) < 0)
             return -1;
 
+        bta_assign_value(s, &bta, op);         /* Bintana patch 6 */
         if (js_parse_assign_expr2(s, parse_flags)) {
             JS_FreeAtom(s->ctx, name);
             return -1;
         }
 
         if (op == '=') {
+            bta_assign_end(s, &bta, name);     /* Bintana patch 6 */
             if ((opcode == OP_get_ref_value || opcode == OP_scope_get_var) && name == name0) {
                 set_object_name(s, name);
             }
@@ -33584,6 +33616,7 @@ static __exception int js_parse_source_element(JSParseState *s)
 {
     JSFunctionDef *fd = s->cur_func;
     int tok;
+    BtaModuleMark bta = bta_module_mark(s);    /* Bintana patch 6 */
 
     if (s->token.val == TOK_FUNCTION ||
         (token_is_pseudo_keyword(s, JS_ATOM_async) &&
@@ -33607,6 +33640,7 @@ static __exception int js_parse_source_element(JSParseState *s)
         if (js_parse_statement_or_decl(s, DECL_MASK_ALL))
             return -1;
     }
+    bta_module_report(s, &bta);                /* Bintana patch 6 */
     return 0;
 }
 
@@ -38120,6 +38154,9 @@ static __exception int js_parse_function_decl2(JSParseState *s,
     if (func_kind & JS_FUNC_ASYNC)
         return bta_refuse_async(s);
 
+    BtaFunction bta;                           /* Bintana patch 6 */
+    bta_function_begin(s, &bta, func_type, function_line_num);
+
     is_expr = (func_type != JS_PARSE_FUNC_STATEMENT &&
                func_type != JS_PARSE_FUNC_VAR);
 
@@ -38295,6 +38332,7 @@ static __exception int js_parse_function_decl2(JSParseState *s,
         if (add_arg(ctx, fd, name) < 0)
             goto fail;
         fd->defined_arg_count = 1;
+        bta_param(s, fd, name, false, false);  /* Bintana patch 6 */
     } else if (func_type != JS_PARSE_FUNC_CLASS_STATIC_INIT) {
         if (s->token.val == '(') {
             int skip_bits;
@@ -38343,6 +38381,7 @@ static __exception int js_parse_function_decl2(JSParseState *s,
                 has_initializer = js_parse_destructuring_element(s, fd->has_parameter_expressions ? TOK_LET : TOK_VAR, true, true, -1, true, false);
                 if (has_initializer < 0)
                     goto fail;
+                bta_param(s, fd, JS_ATOM_NULL, has_initializer && !rest, rest); /* Bintana patch 6 */
                 /* a rest parameter is not counted in the length, whatever its binding */
                 if (has_initializer || rest)
                     has_opt_arg = true;
@@ -38370,6 +38409,7 @@ static __exception int js_parse_function_decl2(JSParseState *s,
                     goto fail;
                 if (next_token(s))
                     goto fail;
+                bta_param(s, fd, name, s->token.val == '=' && !rest, rest); /* Bintana patch 6 */
                 if (rest) {
                     emit_op(s, OP_rest);
                     emit_u16(s, idx);
@@ -38442,6 +38482,8 @@ static __exception int js_parse_function_decl2(JSParseState *s,
             goto fail;
         }
     }
+
+    bta_function_params(s, &bta, fd);          /* Bintana patch 6 */
 
     if (fd->has_parameter_expressions) {
         int idx;
@@ -38587,6 +38629,7 @@ static __exception int js_parse_function_decl2(JSParseState *s,
         }
     }
 done:
+    bta_function_end(s, &bta, fd, s->last_line_num); /* Bintana patch 6 */
     s->cur_func = fd->parent;
 
     /* Reparse identifiers after the function is terminated so that
@@ -38698,6 +38741,7 @@ done:
     }
     return 0;
  fail:
+    bta_function_end(s, &bta, fd, s->token.line_num); /* Bintana patch 6 */
     s->cur_func = fd->parent;
     js_free_function_def(ctx, fd);
     if (pfd)
@@ -65967,6 +66011,7 @@ uintptr_t js_std_cmd(int cmd, ...) {
 #include "bintana/arith.inc"    /* Bintana patch 1 */
 #include "bintana/debug.inc"    /* Bintana patch 4 */
 #include "bintana/refuse.inc"   /* Bintana patch 5 */
+#include "bintana/symbols.inc"  /* Bintana patch 6 */
 
 #undef malloc
 #undef free

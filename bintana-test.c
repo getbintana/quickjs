@@ -109,9 +109,42 @@ static void module_detect(void)
     CHECK(!JS_DetectModule(script_await_name, strlen(script_await_name)));
 }
 
+/* Patch 6: a parameter is optional when it has a default of its own. */
+static void on_symbol(void *opaque, JSSymbolKind kind, const char *name,
+                      const char *parent, const char *supertype,
+                      const char *params, int line, int end_line,
+                      const char *doc)
+{
+    if (kind == JS_SYMBOL_FUNCTION || (kind == JS_SYMBOL_SCOPE && !*name))
+        strcat(strcat(opaque, name), params);
+}
+
+static void symbol_params(void)
+{
+    static const char text[] =
+        "function p(a = 1, {b}, ...[c]) {}\n"
+        "function q({b} = {}, c) {}\n"
+        "function r(a, b = 1, ...c) {}\n"
+        "x => x;\n";
+    JSRuntime *rt = JS_NewRuntime();
+    JSContext *ctx = JS_NewContext(rt);
+    char got[256] = "";
+    JSValue v;
+
+    JS_SetSymbolHandler(rt, on_symbol, got);
+    v = JS_Eval(ctx, text, strlen(text), "p.js",
+                JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_COMPILE_ONLY);
+    CHECK(!JS_IsException(v));
+    CHECK(!strcmp(got, "p([a], a, ...a)q([a], c)r(a, [b], ...c)(x)"));
+    JS_FreeValue(ctx, v);
+    JS_FreeContext(ctx);
+    JS_FreeRuntime(rt);
+}
+
 int main(void)
 {
     debugger_this();
     module_detect();
+    symbol_params();
     return 0;
 }

@@ -676,6 +676,109 @@ JS_EXTERN JSValue JS_DebugEval(JSContext *ctx, int frame, const char *expr);
 JS_EXTERN bool JS_DebugSetLocal(JSContext *ctx, int frame, const char *name,
                                 JSValue value);
 
+/* Bintana patch 6: the declarations of a source, for an editor.
+ *
+ * An editor that wants to list what a file declares should ask the parser that
+ * is going to run it, and not a regular expression: the parser knows what a
+ * comment, a string and a nested class are, and a pattern knows what they look
+ * like.  Bintana's outline, its handler marks and its go-to-symbol all read the
+ * text this way now, which is what retired four patterns that disagreed.
+
+ * The handler is called while the source is compiled -- JS_Eval with
+ * JS_EVAL_FLAG_COMPILE_ONLY and nothing runs -- in source order, with borrowed
+ * C strings that are only valid for the call.  A class comes before its
+ * methods, and a method's `parent` is the name of the class it is in.  **The
+ * one exception is an anonymous class expression, which is reported after the
+ * methods it contains**, because its name arrives with the assignment that
+ * wraps it (`Ide.Events = class {}`); a class written with a name of its own is
+ * reported where it stands.
+ *
+ * **Installed around one compile and taken out after it.**  A handler that
+ * stayed would report `rad.js` and the code of every `.form` at startup, and
+ * the flag that would scope it instead is another way to say the same thing:
+ * what an embedder wants is one compile's answer, so it asks for one compile.
+ *
+ * A syntax error does not undo what was collected -- half a file is what an
+ * editor is looking at while somebody types, and the error itself is
+ * `Source.Check`'s answer, not this one's.
+ *
+ * See runtime/src/bta_source.c for the only consumer there is. */
+typedef enum {
+    JS_SYMBOL_CLASS,
+    JS_SYMBOL_METHOD,
+    JS_SYMBOL_FUNCTION,
+    /* Bintana patch 6: a member of a class is a method, and the three ways of not
+     * being one all arrive at js_parse_class as a method of the same name.  An
+     * editor asked "what does this class have" cannot offer a property and a
+     * function in the same voice, and which one a name is decides whether a
+     * declaration says `Name: T` or `Name(): T`. */
+    JS_SYMBOL_STATIC,
+    JS_SYMBOL_GETTER,
+    JS_SYMBOL_SETTER,
+    /* Bintana patch 6: an accessor of the *class*.  `static get Fields()` is a
+     * property of the constructor, and reporting it as a plain getter put it on
+     * the instance -- the one thing a `Record` subclass declares that way. */
+    JS_SYMBOL_STATIC_GETTER,
+    JS_SYMBOL_STATIC_SETTER,
+    /* Bintana patch 6: what a name can mean *where the cursor is*.  A variable
+     * is every `let`/`const`/`var` (and a `catch` binding, and each name a
+     * destructuring declares) at the line it is written; a scope is every
+     * function -- a declaration, a method, an expression, an arrow -- with
+     * its parameters and the lines it spans, `end_line` being the last.  An
+     * editor puts the two together: the scopes that contain a line, their
+     * parameters, and the variables declared inside them above it. */
+    JS_SYMBOL_VARIABLE,
+    JS_SYMBOL_SCOPE,
+    /* Bintana patch 6: a function assigned at the top level of the file --
+     * `File.LoadJson = function (path) {}`, `Widget.prototype.Dump = ...` --
+     * which is how a runtime adds to a class it did not declare.  The name is
+     * the target as written, dots and all, and it carries its parameters and
+     * its documentation like a method. */
+    JS_SYMBOL_ASSIGNED,
+    /* Bintana patch 6: what a module says to other files.  An export is reported
+     * once per name it publishes, at the line of its `export`: `name` is the
+     * exported name (`default` for a default, `*` for an `export *`), `parent`
+     * the local name it stands for (the imported one in a re-export, `*` for
+     * `export * as ns`), and `supertype` the specifier of a re-export, "" for
+     * one of the file's own.  An import is reported once per binding, at the
+     * line of its `import`: `name` is the local name, `parent` what it imports
+     * (`default`, `*` for a namespace), `supertype` the specifier.  The fields
+     * are the ones the other kinds already have, put to the use these need,
+     * so the handler's shape does not move. */
+    JS_SYMBOL_EXPORT,
+    JS_SYMBOL_IMPORT,
+    /* Bintana patch 6: a public instance field of a class -- `total = 0;` --
+     * which is a member an editor lists and a rename can move.  A private
+     * field is not reached as `this.name`, and a static one belongs to the
+     * constructor and not to the instance, so neither is this kind. */
+    JS_SYMBOL_FIELD,
+} JSSymbolKind;
+/* `supertype` is the name in an `extends` clause and is empty for everything
+ * except a class, for a class that declares no `extends`, and for a class whose
+ * `extends` is not a plain identifier.  That last one is the whole limit and it
+ * is deliberate: an editor asking "what does this class have" needs a name to
+ * follow, and an expression has none. */
+/* `params` is a method's parameter list in the spelling a declaration uses --
+ * `(message, [options], ...rest)`, `[name]` being one with a default of its own
+ * -- and is "" for everything else.  It is here
+ * because the information exists: the parameter loop in js_parse_function_decl2
+ * has every name, whether it is optional and whether it is a rest, and the
+ * function *object* does not, since ECMAScript discards a parameter's name at
+ * parse time.  A host with a class in a file it never ran has nothing else to
+ * ask, and `Function.length` -- which does survive -- is a lower bound the
+ * moment one parameter has a default. */
+/* `end_line` is the last line of a `JS_SYMBOL_SCOPE`, and 0 for every other
+ * kind.  `doc` is the text of a JSDoc comment (one opening with two stars) that
+ * ends on the line before the declaration (or on its line), delimiters taken off and nothing
+ * else done to it, or "" -- a class, a member and a top-level function carry
+ * one; a variable and a scope do not. */
+typedef void JSSymbolHandler(void *opaque, JSSymbolKind kind,
+                             const char *name, const char *parent,
+                             const char *supertype, const char *params,
+                             int line, int end_line, const char *doc);
+JS_EXTERN void JS_SetSymbolHandler(JSRuntime *rt, JSSymbolHandler *cb,
+                                   void *opaque);
+
 JS_EXTERN int JS_AddIntrinsicWeakRef(JSContext *ctx);
 JS_EXTERN int JS_AddPerformance(JSContext *ctx);
 JS_EXTERN int JS_AddIntrinsicDOMException(JSContext *ctx);

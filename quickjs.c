@@ -8824,6 +8824,13 @@ static void build_backtrace(JSContext *ctx, JSValueConst error_val,
 
     JS_FreeValue(ctx, error_obj);
     rt->in_build_stack_trace = false;
+
+    /* Bintana patch 4: a debugger may want to stop where a throw *happened*, and
+       by the time it is caught the frames are gone.  After the flag is down, so
+       the handler can build a backtrace of its own; the NULL pc tells this from
+       the ordinary call. */
+    if (rt->bta.debug_on_throw && rt->bta.debug)
+        rt->bta.debug(ctx, NULL, rt->bta.debug_opaque);
 }
 
 JSValue JS_NewError(JSContext *ctx)
@@ -18517,8 +18524,22 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
 #define DUMP_BYTECODE_OR_DONT(pc)
 #endif
 
+/* Bintana patch 4: the debugger looks before every opcode.  With computed goto the
+   loop jumps through one of two tables, chosen once per call: `dispatch_table`
+   when no handler is installed, which has no check in it at all, and
+   `debug_table`, whose every entry is the trampoline `case_debug_step` -- call
+   the handler with the pc of the opcode, then jump where `dispatch_table` would
+   have.  Choosing at entry is enough because the embedder installs the handler
+   before any of its code runs and never removes it, so it is a constant of the
+   process and no frame can start under one table and need the other.  **An
+   attach to a program already running breaks that**: the table then has to be
+   read again at a call and on a backward jump.  The `switch` spelling keeps the
+   branch.  What each costs is measured in Bintana's
+   docs/plans/interpreter-plan.md. */
 #if !DIRECT_DISPATCH
-#define SWITCH(pc)      DUMP_BYTECODE_OR_DONT(pc) switch (opcode = *pc++)
+#define BTA_DEBUG_STEP(pc) \
+    if (unlikely(rt->bta.debug)) rt->bta.debug(ctx, pc, rt->bta.debug_opaque);
+#define SWITCH(pc)      DUMP_BYTECODE_OR_DONT(pc) BTA_DEBUG_STEP(pc) switch (opcode = *pc++)
 #define CASE(op)        case op
 #define DEFAULT         default
 #define BREAK           break
@@ -18529,7 +18550,11 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
 #include "quickjs-opcode.h"
         [ OP_COUNT ... 255 ] = &&case_default
     };
-#define SWITCH(pc)      DUMP_BYTECODE_OR_DONT(pc) __extension__ ({ goto *dispatch_table[opcode = *pc++]; });
+    __extension__ static const void * const debug_table[256] = {
+        [ 0 ... 255 ] = &&case_debug_step
+    };
+    const void * const *table = rt->bta.debug ? debug_table : dispatch_table;
+#define SWITCH(pc)      DUMP_BYTECODE_OR_DONT(pc) __extension__ ({ goto *table[opcode = *pc++]; });
 #define CASE(op)        case_ ## op
 #define DEFAULT         case_default
 #define BREAK           SWITCH(pc)
@@ -18593,6 +18618,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
     arg_buf = (JSValue *)argv;
     sf->arg_count = argc;
     sf->cur_func = unsafe_unconst(func_obj);
+    bta_frame_init(&sf->bta, this_obj);        /* Bintana patch 4 */
     var_refs = p->u.func.var_refs;
 
     local_buf = alloca(alloca_size);
@@ -21371,6 +21397,23 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
             JS_FreeValue(ctx, sp[-1]);
             sp[-1] = JS_FALSE;
             BREAK;
+#if DIRECT_DISPATCH
+        case_debug_step:
+            /* Bintana patch 4: `debug_table`'s one entry.  The pc is already past
+               the opcode byte, which is where the opcode's operands start.
+               Inside the pc2line entry this frame was last found in, the
+               handler would only be told what JS_DebugPosition already
+               knows -- the same line -- so it is not called at all: that is
+               nearly every opcode, and a C call apiece was what a program
+               under an attached debugger paid. */
+            {
+                uint32_t off = (uint32_t)(pc - 1 - b->byte_code_buf);
+
+                if (off < sf->bta.pc_lo || off >= sf->bta.pc_hi)
+                    rt->bta.debug(ctx, pc - 1, rt->bta.debug_opaque);
+            }
+            goto *dispatch_table[opcode];
+#endif
         CASE(OP_invalid):
         DEFAULT:
             JS_ThrowInternalError(ctx, "invalid opcode: pc=%u opcode=0x%02x",
@@ -21633,6 +21676,7 @@ static __exception int async_func_init(JSContext *ctx, JSAsyncFunctionState *s,
         return -1;
     sf->cur_func = js_dup(func_obj);
     s->this_val = js_dup(this_obj);
+    bta_frame_init(&sf->bta, s->this_val);     /* Bintana patch 4 */
     s->argc = argc;
     sf->arg_count = arg_buf_len;
     sf->var_buf = sf->arg_buf + arg_buf_len;
@@ -37843,6 +37887,7 @@ static void free_function_bytecode(JSRuntime *rt, JSFunctionBytecode *b)
     JS_FreeAtomRT(rt, b->filename);
     js_free_rt(rt, b->pc2line_buf);
     js_free_rt(rt, b->source);
+    bta_free_bytecode(rt, b);                  /* Bintana patch 4 */
 
     remove_gc_object(&b->header);
     if (rt->gc_phase == JS_GC_PHASE_REMOVE_CYCLES && JS_REF_COUNT(b) != 0) {
@@ -65877,6 +65922,7 @@ uintptr_t js_std_cmd(int cmd, ...) {
 /* Bintana: the fork's own code, with every static above in sight */
 #include "bintana/common.inc"  /* Bintana patch 0 */
 #include "bintana/arith.inc"    /* Bintana patch 1 */
+#include "bintana/debug.inc"    /* Bintana patch 4 */
 
 #undef malloc
 #undef free

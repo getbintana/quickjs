@@ -489,6 +489,13 @@ target_compile_definitions(api-test PRIVATE ${qjs_defines})
 target_link_libraries(api-test PRIVATE qjs)
 add_qjs_libc_if_needed(api-test)
 
+# Bintana patch 4: what the fork adds to the C API and `make test` cannot reach
+add_executable(bintana-test
+    bintana-test.c
+)
+target_compile_definitions(bintana-test PRIVATE ${qjs_defines})
+target_link_libraries(bintana-test PRIVATE qjs)
+
 add_executable(lre-test
     lre-test.c
     libregexp.c

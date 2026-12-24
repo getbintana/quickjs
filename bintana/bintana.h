@@ -38,6 +38,10 @@ typedef struct BtaRuntime {
     void *symbol_opaque;
     JSReferenceHintHandler *hint;               /* Bintana patch 19 */
     void *hint_opaque;
+    JSFormScopeHandler *form_scope;             /* Bintana patch 22 */
+    void *form_scope_opaque;
+    JSFormUseHandler *form_use;                 /* ...this one, for one compile */
+    void *form_use_opaque;
 } BtaRuntime;
 
 /* In JSStackFrame.  See bta_frame_init. */
@@ -64,6 +68,7 @@ typedef struct BtaBytecode {
      * function goes.  NULL in a run with no debugger. */
     struct BtaLineRun *lines;
     int line_count;
+    JSAtom form_class;                          /* Bintana patch 22: as in BtaFunctionDef */
 } BtaBytecode;
 
 /* In JSFunctionDef, zeroed with it. */
@@ -75,6 +80,19 @@ typedef struct BtaFunctionDef {
      * default value -- is a function with a list of its own. */
     char params[256];
     int params_len;
+    /* Bintana patch 22: the class whose `.form` names this function may use, or
+     * JS_ATOM_NULL.  The bytecode keeps it for JS_DebugEval. */
+    JSAtom form_class;
+    /* Bintana patch 22: whether this function's `this` is the form's receiver,
+     * and whether the hidden `<form>` local is in reach.  A method's parameter
+     * expressions have no `<form>` yet -- it is bound in the body -- but a
+     * method and an arrow inside them still have the form's `this`; a plain
+     * function inside them has neither. */
+    bool form_this, form_local;
+    /* The last bare name compiled as a control: where its OP_get_field is, 0
+     * for none, and where it was written.  See bta_refuse_control. */
+    int control_pos;
+    BtaMark control;
 } BtaFunctionDef;
 
 /* In JSParseState, zeroed with it. */
@@ -91,6 +109,13 @@ typedef struct BtaParse {
      * literal about to be parsed (`GLOBAL.Settings = { ... }`).  Taken by the
      * literal it is meant for, so one nested in it owns nothing. */
     BtaSpan owner;
+    /* Bintana patch 22: the form of the class body being parsed, or NULL -- also in
+     * a class without one inside a class that has it, whose methods have a
+     * `this` of their own. */
+    struct BtaClass *form;
+    /* True for the one call that parses an instance member of a class, which
+     * tells the method, whose `this` is the form, from a function inside it. */
+    bool form_member;
 } BtaParse;
 
 /* Bintana patch 6: one class, one function and one assignment being parsed. */
@@ -99,12 +124,19 @@ typedef struct BtaClass {
     BtaSpan doc, member_doc;
     JSAtom base;                /* the name in its `extends` */
     bool reported;
+    /* Bintana patch 22: the names its `.form` declares, 0 for no form; the class's name;
+     * and what JSParseState had, put back when the class ends. */
+    JSAtom *names;
+    int count;
+    JSAtom name;
+    struct BtaClass *outer;
 } BtaClass;
 
 typedef struct BtaFunction {
     int line;
     BtaSpan doc;
     bool top;                   /* declared at the top level, not reported yet */
+    bool form_method;           /* Bintana patch 22: its `this` is the form */
 } BtaFunction;
 
 typedef struct BtaAssign {
@@ -187,6 +219,15 @@ static void bta_function_end(struct JSParseState *s, BtaFunction *f,
 
 static BtaModuleMark bta_module_mark(struct JSParseState *s);
 static void bta_module_report(struct JSParseState *s, const BtaModuleMark *before);
+
+/* Bintana patch 22 (form.inc) */
+static void bta_form_open(struct JSParseState *s, BtaClass *c, JSAtom name);
+static void bta_form_close(struct JSParseState *s, BtaClass *c);
+static void bta_form_function(struct JSParseState *s, BtaFunction *f,
+                              struct JSFunctionDef *fd);
+static int bta_form_bind(struct JSParseState *s, BtaFunction *f);
+static bool bta_control(struct JSParseState *s, JSAtom name, const BtaMark *at);
+static int bta_refuse_control(struct JSParseState *s, int tok);
 #endif /* QJS_DISABLE_PARSER */
 
 #endif /* BINTANA_H */

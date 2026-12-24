@@ -161,6 +161,10 @@ static void bta_function_begin(JSParseState *s, BtaFunction *f, int func_type,
     f->line = line;
     f->top  = func_type == JS_PARSE_FUNC_STATEMENT && !s->cur_func->parent;
     f->doc  = f->top ? bta_take_doc(s, line) : (BtaSpan){ 0 };
+    /* Bintana patch 22: read and cleared, so a function inside a form's method does
+     * not take the method's answer; bta_form_function has the rest. */
+    f->form_method     = s->bta.form_member && s->bta.form;
+    s->bta.form_member = false;
 }
 
 /* One parameter, while its name exists: the function object keeps the count and
@@ -221,6 +225,7 @@ static void bta_class_begin(JSParseState *s, BtaClass *c)
     c->line = s->token.line_num;
     c->doc  = bta_take_doc(s, c->line);
     s->bta.class_line = 0;
+    c->outer = s->bta.form;             /* Bintana patch 22 */
 }
 
 /* Once, and nothing for a class with no name: see bta_class_unnamed. */
@@ -260,6 +265,7 @@ static void bta_class_body(JSParseState *s, BtaClass *c, JSAtom name)
         c->base = JS_ATOM_NULL;
     }
     bta_class_declare(s, c, name);
+    bta_form_open(s, c, name);          /* Bintana patch 22 */
 }
 
 /* At a member's own first token -- its name, or `get` -- since by the time the
@@ -304,6 +310,7 @@ static void bta_class_end(JSParseState *s, BtaClass *c, JSAtom name)
     JS_FreeAtom(s->ctx, c->base);
     c->base = JS_ATOM_NULL;
     bta_class_declare(s, c, name);
+    bta_form_close(s, c);               /* Bintana patch 22 */
 }
 
 /* ----------------------------------------------------------- assignments --- */

@@ -796,6 +796,61 @@ typedef void JSSymbolHandler(void *opaque, JSSymbolKind kind,
 JS_EXTERN void JS_SetSymbolHandler(JSRuntime *rt, JSSymbolHandler *cb,
                                    void *opaque);
 
+/* Bintana patch 22: the names a `.form` declares for a class, handed to the
+   compiler while it parses that class.
+
+   A form is the owner of its controls, and its methods are written as if the
+   controls were locals: `Btn1.Text = "x"` rather than `this.Btn1.Text = "x"`.
+   The runtime reads the `.form` files before it compiles a project and installs
+   this handler once; the parser asks it for every class it meets, by the class
+   name as written, and gets NULL when the class has no form.
+
+   `filename` is the name the compile was given -- a project file's path -- so
+   an embedder with two `.form`s of one short class name in different
+   namespaces can answer the one beside the file.  It is NULL when the compile
+   has no file of its own.
+
+   The answer is a list of `count` NUL-terminated names owned by the embedder
+   and valid for the length of the call; the parser copies what it needs.  A
+   class that answers names gets, in every non-static instance method and in
+   every function or arrow lexically inside one, a hidden local holding the
+   form (`this`, bound at the method's entry), and a bare name from the list
+   compiles to a property read on it.  The class's own constructor, its static
+   members, its field initializers and any function outside the class do not
+   get the scope.
+
+   The local is named `<form>`, which is not an identifier a program can write;
+   a nested function captures it as an ordinary closure variable.  A
+   parameter or local of the same name still wins, because the name is only
+   rewritten when nothing in the function's own scope declares it.
+
+   The name is read-only: whatever would replace or remove the control is a
+   SyntaxError at it, and `this.Btn1 = ...` is how to say that.
+
+   With no handler, the parser behaves exactly as before. */
+typedef const char *const *JSFormScopeHandler(JSContext *ctx, JSAtom class_name,
+                                              const char *filename,
+                                              int *count, void *opaque);
+JS_EXTERN void JS_SetFormScopeHandler(JSRuntime *rt, JSFormScopeHandler *cb,
+                                      void *opaque);
+/* ...and what is installed, so a compile that needs a one-class scope can put
+   the project's handler back when it is done. */
+JS_EXTERN void JS_GetFormScopeHandler(JSRuntime *rt, JSFormScopeHandler **cb,
+                                      void **opaque);
+
+/* Bintana patch 22: every bare name the compiler resolves to a form's scope, at
+   the line and column it was written -- what an editor's rename needs to move
+   the references without guessing with a pattern.
+
+   Called from the identifier path, after the name is known to be a form name
+   and not shadowed by a local or a parameter; `this.Btn`, a menu item and a
+   name outside a form method are not reported.  The atom is the name as written;
+   the line and column are 1-based, as every other compiler answer here. */
+typedef void JSFormUseHandler(JSContext *ctx, void *opaque, JSAtom name,
+                              int line, int column);
+JS_EXTERN void JS_SetFormUseHandler(JSRuntime *rt, JSFormUseHandler *cb,
+                                    void *opaque);
+
 JS_EXTERN int JS_AddIntrinsicWeakRef(JSContext *ctx);
 JS_EXTERN int JS_AddPerformance(JSContext *ctx);
 JS_EXTERN int JS_AddIntrinsicDOMException(JSContext *ctx);

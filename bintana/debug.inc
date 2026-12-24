@@ -493,6 +493,57 @@ static void bta_eval_name(JSContext *ctx, BtaEvalScope *e, JSAtom atom,
 }
 
 /*
+ * Bintana patch 22: the names of a form's `.form`, so `Btn1.Text` in the immediate
+ * window means what it means in the method.
+ *
+ * The bytecode keeps the form class, the form-scope handler answers its names,
+ * and the hidden `<form>` local -- the method's own, or the one a nested
+ * function captured -- holds the object they are read from.  Stopped at the
+ * method's first statement the local is not set yet, and the form is `this`.
+ * NULL for a frame with no form (a static member, a constructor, an ordinary
+ * function).
+ */
+static const char *const *bta_eval_form(JSContext *ctx, JSStackFrame *sf,
+                                        JSFunctionBytecode *b, int *count,
+                                        JSValue *form)
+{
+    JSRuntime         *rt = ctx->rt;
+    const char *const *names;
+    const char        *file;
+    JSValueConst       held = JS_UNDEFINED;
+    int                i;
+
+    if (b->bta.form_class == JS_ATOM_NULL || !rt->bta.form_scope)
+        return NULL;
+    for (i = 0; i < b->closure_var_count; i++) {
+        JSValue *at = bta_closure_slot(sf, b, i);
+
+        if (at && b->closure_var[i].var_name == JS_ATOM_bta_form)
+            held = *at;
+    }
+    for (i = 0; i < bta_own_count(b); i++) {
+        if (b->vardefs[i].var_name != JS_ATOM_bta_form)
+            continue;
+        held = *bta_own_slot(sf, b, i);
+        if (!JS_IsObject(held))
+            held = bta_frame_this(sf, b);
+    }
+    if (!JS_IsObject(held))
+        return NULL;
+
+    file  = JS_AtomToCString(ctx, b->filename);
+    names = rt->bta.form_scope(ctx, b->bta.form_class, file, count,
+                                   rt->bta.form_scope_opaque);
+    JS_FreeCString(ctx, file);
+    if (!names || *count <= 0) {
+        *count = 0;
+        return NULL;
+    }
+    *form = js_dup(held);
+    return names;
+}
+
+/*
  * An expression, evaluated where the program is standing.
  *
  * It is wrapped in a function of the frame's own names and called with the
@@ -525,6 +576,12 @@ JSValue JS_DebugEval(JSContext *ctx, int index, const char *expr)
         return JS_ThrowTypeError(ctx, "no frame %d to evaluate in", index);
 
     room = bta_own_count(b) + b->closure_var_count + 1;
+    /* Bintana patch 22: and the controls of the method's form. */
+    JSValue            form = JS_UNDEFINED;
+    int                form_count = 0;
+    const char *const *form_names = bta_eval_form(ctx, sf, b, &form_count, &form);
+
+    room += form_count;
     js_dbuf_init(ctx, &e.src);
     e.names  = js_malloc(ctx, sizeof(*e.names) * room);
     e.values = js_malloc(ctx, sizeof(*e.values) * room);
@@ -540,6 +597,19 @@ JSValue JS_DebugEval(JSContext *ctx, int index, const char *expr)
 
         if (at)
             bta_eval_name(ctx, &e, b->closure_var[i].var_name, *at);
+    }
+    for (i = 0; form_names && i < form_count; i++) {
+        JSAtom  atom = JS_NewAtom(ctx, form_names[i]);
+        JSValue v    = atom != JS_ATOM_NULL ? JS_GetProperty(ctx, form, atom)
+                                            : JS_EXCEPTION;
+
+        if (JS_IsException(v)) {
+            JS_FreeValue(ctx, JS_GetException(ctx));
+            v = JS_UNDEFINED;
+        }
+        bta_eval_name(ctx, &e, atom, v);
+        JS_FreeValue(ctx, v);
+        JS_FreeAtom(ctx, atom);
     }
     dbuf_putstr(&e.src, "){return (");
     dbuf_putstr(&e.src, expr);
@@ -565,6 +635,7 @@ JSValue JS_DebugEval(JSContext *ctx, int index, const char *expr)
     js_free(ctx, e.names);
     js_free(ctx, e.values);
     dbuf_free(&e.src);
+    JS_FreeValue(ctx, form);
     return out;
 }
 
@@ -610,4 +681,5 @@ void JS_DebugStopOnThrow(JSRuntime *rt, bool on)
 static void bta_free_bytecode(JSRuntime *rt, JSFunctionBytecode *b)
 {
     js_free_rt(rt, b->bta.lines);
+    JS_FreeAtomRT(rt, b->bta.form_class);       /* Bintana patch 22 */
 }

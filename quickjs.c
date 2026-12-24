@@ -25993,6 +25993,9 @@ static __exception int js_parse_object_literal(JSParseState *s)
 /* forbid the exponentiation operator in js_parse_unary() */
 #define PF_POW_FORBIDDEN (1 << 3)
 #define PF_AWAIT_USING   (1 << 4)
+/* Bintana patch 22: the expression after `new` names a constructor, and never a
+   form's control */
+#define PF_NEW_TARGET    (1 << 5)
 
 static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags);
 
@@ -26384,6 +26387,7 @@ static __exception int js_parse_class(JSParseState *s, bool is_class_expr,
                 class_fields[is_static].need_brand = true;
             }
 
+            s->bta.form_member = !is_static;   /* Bintana patch 22 */
             if (js_parse_function_decl2(s, JS_PARSE_FUNC_GETTER + is_set,
                                         JS_FUNC_NORMAL, JS_ATOM_NULL,
                                         start_ptr,
@@ -26546,6 +26550,7 @@ static __exception int js_parse_class(JSParseState *s, bool is_class_expr,
             if (is_private) {
                 class_fields[is_static].need_brand = true;
             }
+            s->bta.form_member = !is_static && func_type == JS_PARSE_FUNC_METHOD; /* Bintana patch 22 */
             if (js_parse_function_decl2(s, func_type, func_kind, JS_ATOM_NULL,
                                         start_ptr,
                                         s->token.line_num,
@@ -26852,6 +26857,8 @@ static __exception int get_lvalue(JSParseState *s, int *popcode, int *pscope,
     int opcode, scope, label, depth;
     JSAtom name;
 
+    if (bta_refuse_control(s, tok))
+        return -1;                             /* Bintana patch 22 */
     /* we check the last opcode to get the lvalue type */
     fd = s->cur_func;
     scope = 0;
@@ -27843,6 +27850,7 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
         {
             JSAtom name;
             int identifier_line_num = s->token.line_num;
+            BtaMark identifier = bta_mark(s);  /* Bintana patch 22 */
             int identifier_col_num =
                 (int)(s->token.ptr - s->line_start) + 1;
             if (s->token.u.ident.is_reserved) {
@@ -27883,6 +27891,8 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
                 }
             do_get_var:
                 emit_source_loc_at(s, identifier_line_num, identifier_col_num);
+                if (!(parse_flags & PF_NEW_TARGET) && bta_control(s, name, &identifier))
+                    break;                     /* Bintana patch 22 */
                 emit_op(s, OP_scope_get_var);
                 emit_u32(s, name);
                 emit_u16(s, s->cur_func->scope_level);
@@ -27924,7 +27934,7 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
             emit_u16(s, 0);
         } else {
             emit_source_loc(s);
-            if (js_parse_postfix_expr(s, 0))
+            if (js_parse_postfix_expr(s, PF_NEW_TARGET)) /* Bintana patch 22 */
                 return -1;
             accept_lparen = true;
             if (s->token.val != '(') {
@@ -28391,6 +28401,8 @@ static __exception int js_parse_delete(JSParseState *s)
         return -1;
     if (js_parse_unary(s, PF_POW_FORBIDDEN))
         return -1;
+    if (bta_refuse_control(s, TOK_DELETE))
+        return -1;                             /* Bintana patch 22 */
     switch(opcode = get_prev_opcode(fd)) {
     case OP_get_field:
     case OP_get_field_opt_chain:
@@ -33861,6 +33873,7 @@ static void js_free_function_def(JSContext *ctx, JSFunctionDef *fd)
         js_free(ctx, fd->scopes);
 
     JS_FreeAtom(ctx, fd->filename);
+    JS_FreeAtom(ctx, fd->bta.form_class);      /* Bintana patch 22 */
     dbuf_free(&fd->pc2line);
 
     js_free(ctx, fd->source);
@@ -37927,6 +37940,7 @@ static JSValue js_create_function(JSContext *ctx, JSFunctionDef *fd)
        JSFunctionBytecode structure, avoiding allocation overhead
      */
     b->filename = fd->filename;
+    b->bta.form_class = fd->bta.form_class;    /* Bintana patch 22 */
     b->line_num = fd->line_num;
     b->col_num = fd->col_num;
 
@@ -38379,6 +38393,7 @@ static __exception int js_parse_function_decl2(JSParseState *s,
        regular identifiers for other function kinds. */
     fd->func_kind = func_kind;
     fd->func_type = func_type;
+    bta_form_function(s, &bta, fd);            /* Bintana patch 22 */
 
     if (func_type == JS_PARSE_FUNC_CLASS_CONSTRUCTOR ||
         func_type == JS_PARSE_FUNC_DERIVED_CLASS_CONSTRUCTOR) {
@@ -38641,6 +38656,9 @@ static __exception int js_parse_function_decl2(JSParseState *s,
 
     if (js_parse_directives(s))
         goto fail;
+
+    if (bta_form_bind(s, &bta))
+        goto fail;                             /* Bintana patch 22 */
 
     /* in strict_mode, check function and argument names */
     if (js_parse_function_check_names(s, fd, func_name))
@@ -66086,6 +66104,7 @@ uintptr_t js_std_cmd(int cmd, ...) {
 #include "bintana/symbols.inc"  /* Bintana patch 6 */
 #include "bintana/compile.inc"  /* Bintana patch 14 */
 #include "bintana/errors.inc"   /* Bintana patch 19 */
+#include "bintana/form.inc"     /* Bintana patch 22 */
 
 #undef malloc
 #undef free

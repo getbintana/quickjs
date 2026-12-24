@@ -53,6 +53,17 @@ static void on_step(JSContext *ctx, const uint8_t *pc, void *opaque)
         check_json(ctx, JS_DebugLocals(ctx, 0), stop->locals);
 }
 
+/* Patch 22: every class has a form with one control. */
+static const char *const *form_names(JSContext *ctx, JSAtom class_name,
+                                     const char *filename, int *count,
+                                     void *opaque)
+{
+    static const char *const names[] = { "Lbl" };
+
+    *count = 1;
+    return names;
+}
+
 static void stop_at(const char *text, Stop stop)
 {
     JSRuntime *rt = JS_NewRuntime();
@@ -60,6 +71,7 @@ static void stop_at(const char *text, Stop stop)
     JSValue v;
 
     JS_SetDebugHandler(rt, on_step, &stop);
+    JS_SetFormScopeHandler(rt, form_names, NULL);
     v = JS_Eval(ctx, text, strlen(text), "f.js", JS_EVAL_TYPE_GLOBAL);
     CHECK(!JS_IsException(v));
     CHECK(stop.stops == 1);
@@ -107,6 +119,127 @@ static void module_detect(void)
     CHECK(JS_DetectModule(module_await, strlen(module_await)));
     CHECK(!JS_DetectModule(script_async, strlen(script_async)));
     CHECK(!JS_DetectModule(script_await_name, strlen(script_await_name)));
+}
+
+static void debugger_form(void)
+{
+    /* at the first statement, where the form's local is not set yet */
+    stop_at("class F { constructor() { this.Lbl = { Text: 'hi' } }\n"
+            "m() {\n"
+            "return Lbl.Text } }\n"
+            "new F().m()",
+            (Stop){ 3, "Lbl.Text", "\"hi\"" });
+    /* an arrow reaches the form through the local it captured */
+    stop_at("class F { constructor() { this.Lbl = { Text: 'hi' } }\n"
+            "m() { return [1].map(x => {\n"
+            "return Lbl.Text + x }) } }\n"
+            "new F().m()",
+            (Stop){ 3, "Lbl.Text + x", "\"hi1\"" });
+}
+
+static void form_eval(const char *text, const char *want)
+{
+    JSRuntime *rt = JS_NewRuntime();
+    JSContext *ctx = JS_NewContext(rt);
+    JSValue v;
+
+    JS_SetFormScopeHandler(rt, form_names, NULL);
+    v = JS_Eval(ctx, text, strlen(text), "f.js", JS_EVAL_TYPE_GLOBAL);
+    check_json(ctx, v, want);
+    JS_FreeContext(ctx);
+    JS_FreeRuntime(rt);
+}
+
+/* Patch 22: a control in a method's parameter expressions has no `<form>`
+   local yet -- it is bound in the body -- and is read off the form's `this`;
+   an arrow in them inherits that `this`, and a function in the body still
+   captures the local. */
+static void form_defaults(void)
+{
+    form_eval("class F { constructor() { this.Lbl = { Text: 'hi' } }\n"
+              "m(x = Lbl.Text) { return x } }\n"
+              "new F().m()", "\"hi\"");
+    form_eval("class F { constructor() { this.Lbl = { Text: 'hi' } }\n"
+              "m(cb = () => Lbl.Text) { return cb() } }\n"
+              "new F().m()", "\"hi\"");
+    form_eval("class F { constructor() { this.Lbl = { Text: 'hi' } }\n"
+              "m({ x = Lbl.Text } = {}) { return x } }\n"
+              "new F().m()", "\"hi\"");
+    form_eval("class F { constructor() { this.Lbl = { Text: 'hi' } }\n"
+              "m() { const f = function (x = Lbl.Text) { return x }; return f() } }\n"
+              "new F().m()", "\"hi\"");
+}
+
+/* Patch 22: a bare control is read and nothing else, in every spelling of an
+   assignment; what only mentions one is not an assignment to it. */
+static void form_read_only(void)
+{
+    static const char *const refused[] = {
+        "Lbl = 1", "Lbl += 1", "Lbl ||= 1", "Lbl++", "--Lbl", "(Lbl) = 1",
+        "[Lbl] = a", "[...Lbl] = a", "({ x: Lbl } = a)", "for (Lbl of a);",
+        "for (Lbl in a);", "for ([Lbl] of a);", "delete Lbl", "delete (Lbl)",
+        "a.map(() => { ++Lbl })",
+    };
+    static const char *const fine[] = {
+        "Lbl.x = 1", "++Lbl.x", "[Lbl.x] = a", "delete Lbl.x", "delete a[Lbl]",
+        "a[Lbl] = 1", "for (a[Lbl] of a);", "this.Lbl = 1", "delete this.Lbl",
+        "{ let Lbl; Lbl = 1; ++Lbl; [Lbl] = a }",
+    };
+    JSRuntime *rt = JS_NewRuntime();
+    JSContext *ctx = JS_NewContext(rt);
+    char text[128];
+    size_t i;
+
+    JS_SetFormScopeHandler(rt, form_names, NULL);
+    for (i = 0; i < sizeof(refused) / sizeof(*refused); i++) {
+        JSValue v, stack;
+        const char *said;
+
+        snprintf(text, sizeof(text), "(class F { m(a) {\n%s } })", refused[i]);
+        v = JS_Eval(ctx, text, strlen(text), "f.js",
+                    JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_COMPILE_ONLY);
+        CHECK(JS_IsException(v));
+        v = JS_GetException(ctx);
+        said = JS_ToCString(ctx, v);
+        CHECK(strstr(said, "Lbl") && strstr(said, "write this.Lbl"));
+        JS_FreeCString(ctx, said);
+        /* at the name, whatever was read after it */
+        snprintf(text, sizeof(text), "f.js:2:%d\n",
+                 (int)(strstr(refused[i], "Lbl") - refused[i]) + 1);
+        stack = JS_GetPropertyStr(ctx, v, "stack");
+        said = JS_ToCString(ctx, stack);
+        CHECK(strstr(said, text));
+        JS_FreeCString(ctx, said);
+        JS_FreeValue(ctx, stack);
+        JS_FreeValue(ctx, v);
+    }
+    for (i = 0; i < sizeof(fine) / sizeof(*fine); i++) {
+        JSValue v;
+
+        snprintf(text, sizeof(text), "(class F { m(a) {\n%s } })", fine[i]);
+        v = JS_Eval(ctx, text, strlen(text), "f.js",
+                    JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_COMPILE_ONLY);
+        CHECK(!JS_IsException(v));
+        JS_FreeValue(ctx, v);
+    }
+    /* in a parameter default the control is read off `this` and is just as
+       read-only */
+    {
+        static const char text[] = "class F { m(x = (Lbl = 1)) {} }";
+        JSValue v;
+        const char *said;
+
+        v = JS_Eval(ctx, text, strlen(text), "f.js",
+                    JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_COMPILE_ONLY);
+        CHECK(JS_IsException(v));
+        v = JS_GetException(ctx);
+        said = JS_ToCString(ctx, v);
+        CHECK(strstr(said, "Lbl") && strstr(said, "write this.Lbl"));
+        JS_FreeCString(ctx, said);
+        JS_FreeValue(ctx, v);
+    }
+    JS_FreeContext(ctx);
+    JS_FreeRuntime(rt);
 }
 
 /* Patch 6: a parameter is optional when it has a default of its own. */
@@ -207,5 +340,8 @@ int main(void)
     symbol_params();
     unevaluated_module();
     evaluated_module();
+    debugger_form();
+    form_defaults();
+    form_read_only();
     return 0;
 }

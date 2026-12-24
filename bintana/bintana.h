@@ -24,6 +24,7 @@ typedef struct BtaMark {
 
 /* In JSRuntime: what the embedder installed, NULL or false until it does. */
 typedef struct BtaRuntime {
+    JSArithHandler *arith;                      /* Bintana patch 1 */
 } BtaRuntime;
 
 /* In JSStackFrame.  See bta_frame_init. */
@@ -41,6 +42,9 @@ typedef struct BtaFunctionDef {
 /* In JSParseState, zeroed with it. */
 typedef struct BtaParse {
 } BtaParse;
+
+/* Bintana patch 1 (arith.inc) */
+static int bta_arith(JSContext *ctx, JSValue *sp, int op);
 
 #ifndef QJS_DISABLE_PARSER
 /* Shared by the parser's patches (common.inc) */

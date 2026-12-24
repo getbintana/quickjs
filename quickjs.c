@@ -15629,6 +15629,11 @@ static no_inline __exception int js_unary_arith_slow(JSContext *ctx,
     /* fast path for float64 */
     if (JS_TAG_IS_FLOAT64(JS_VALUE_GET_TAG(op1)))
         goto handle_float64;
+    if (JS_VALUE_GET_TAG(op1) == JS_TAG_OBJECT) {   /* Bintana patch 1 */
+        int r = bta_arith(ctx, sp, op);
+        if (r != JS_ARITH_OTHER)
+            return r;
+    }
     op1 = JS_ToNumericFree(ctx, op1);
     if (JS_IsException(op1))
         goto exception;
@@ -15862,6 +15867,11 @@ static no_inline __exception int js_binary_arith_slow(JSContext *ctx, JSValue *s
         }
         return 0;
     }
+    if (tag1 == JS_TAG_OBJECT || tag2 == JS_TAG_OBJECT) {   /* Bintana patch 1 */
+        int r = bta_arith(ctx, sp, op);
+        if (r != JS_ARITH_OTHER)
+            return r;
+    }
     op1 = JS_ToNumericFree(ctx, op1);
     if (JS_IsException(op1)) {
         JS_FreeValue(ctx, op2);
@@ -16032,6 +16042,11 @@ static no_inline __exception int js_add_slow(JSContext *ctx, JSValue *sp)
         return 0;
     }
 
+    if (tag1 == JS_TAG_OBJECT || tag2 == JS_TAG_OBJECT) {   /* Bintana patch 1 */
+        int r = bta_arith(ctx, sp, OP_add);
+        if (r != JS_ARITH_OTHER)
+            return r;
+    }
     if (tag1 == JS_TAG_OBJECT || tag2 == JS_TAG_OBJECT) {
         op1 = JS_ToPrimitiveFree(ctx, op1, HINT_NONE);
         if (JS_IsException(op1)) {
@@ -16382,6 +16397,11 @@ static no_inline int js_relational_slow(JSContext *ctx, JSValue *sp,
     tag1 = JS_VALUE_GET_NORM_TAG(op1);
     tag2 = JS_VALUE_GET_NORM_TAG(op2);
 
+    if (tag1 == JS_TAG_OBJECT || tag2 == JS_TAG_OBJECT) {   /* Bintana patch 1 */
+        int r = bta_arith(ctx, sp, op);
+        if (r != JS_ARITH_OTHER)
+            return r;
+    }
     op1 = JS_ToPrimitiveFree(ctx, op1, HINT_NUMBER);
     if (JS_IsException(op1)) {
         JS_FreeValue(ctx, op2);
@@ -65823,6 +65843,7 @@ uintptr_t js_std_cmd(int cmd, ...) {
 
 /* Bintana: the fork's own code, with every static above in sight */
 #include "bintana/common.inc"  /* Bintana patch 0 */
+#include "bintana/arith.inc"    /* Bintana patch 1 */
 
 #undef malloc
 #undef free

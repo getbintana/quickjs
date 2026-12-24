@@ -27879,6 +27879,8 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
     case TOK_IMPORT:
         import_line_num = s->token.line_num;
         import_col_num = s->token.col_num;
+        if (peek_token(s, false) == '(')
+            return bta_refuse_import(s);       /* Bintana patch 5 */
         if (next_token(s))
             return -1;
         if (s->token.val == '.') {
@@ -28468,6 +28470,7 @@ static __exception int js_parse_unary(JSParseState *s, int parse_flags)
     case TOK_AWAIT:
         if (!(s->cur_func->func_kind & JS_FUNC_ASYNC))
             return js_parse_error(s, "unexpected 'await' keyword");
+        return bta_refuse_await(s);   /* Bintana patch 5 */
         if (!s->cur_func->in_function_body)
             return js_parse_error(s, "await in default expression");
         if (next_token(s))
@@ -29629,6 +29632,8 @@ static __exception int js_parse_for_in_of(JSParseState *s, int label_name,
         return -1;
     }
     bool is_await_using = false;
+    if (tok == TOK_AWAIT)
+        return bta_refuse_await(s);            /* Bintana patch 5 */
     if (tok == TOK_AWAIT) {
         int u;
         // 'await' is also a token in the plain functions of a module and
@@ -30005,6 +30010,10 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
             goto fail;
         break;
     case TOK_AWAIT:
+        if (s->cur_func->func_kind & JS_FUNC_ASYNC) {
+            bta_refuse_await(s);               /* Bintana patch 5 */
+            goto fail;
+        }
         /* Check for 'await using' declaration */
         if (s->cur_func->func_kind & JS_FUNC_ASYNC) {
             JSParsePos pos;
@@ -30178,6 +30187,8 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
                     js_parse_error(s, "for await is only valid in asynchronous functions");
                     goto fail;
                 }
+                bta_refuse_await(s);           /* Bintana patch 5 */
+                goto fail;
                 is_async = true;
                 if (next_token(s))
                     goto fail;
@@ -30218,6 +30229,11 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
                         goto fail;
                     if (u)
                         tok = TOK_USING;
+                }
+                if (tok == TOK_AWAIT &&
+                    (s->cur_func->func_kind & JS_FUNC_ASYNC)) {
+                    bta_refuse_await(s);       /* Bintana patch 5 */
+                    goto fail;
                 }
                 if (tok == TOK_AWAIT &&
                     (s->cur_func->func_kind & JS_FUNC_ASYNC)) {
@@ -38099,6 +38115,11 @@ static __exception int js_parse_function_decl2(JSParseState *s,
     bool has_opt_arg;
     bool create_func_var = false;
 
+    /* Bintana patch 5: a method or an arrow arrives with its kind set, and a
+       declaration or an expression reads the word a few lines down. */
+    if (func_kind & JS_FUNC_ASYNC)
+        return bta_refuse_async(s);
+
     is_expr = (func_type != JS_PARSE_FUNC_STATEMENT &&
                func_type != JS_PARSE_FUNC_VAR);
 
@@ -38108,6 +38129,7 @@ static __exception int js_parse_function_decl2(JSParseState *s,
         if (func_kind == JS_FUNC_NORMAL &&
             token_is_pseudo_keyword(s, JS_ATOM_async) &&
             peek_token(s, true) != '\n') {
+            return bta_refuse_async(s);        /* Bintana patch 5 */
             if (next_token(s))
                 return -1;
             func_kind = JS_FUNC_ASYNC;
@@ -65856,7 +65878,28 @@ bool JS_DetectModule(const char *input, size_t input_len)
         const char *msg = JS_ToCString(ctx, rt->current_exception);
         // gruesome hack to recognize exceptions from import statements;
         // necessary because we don't pass in a module loader
-        is_module = !!strstr(msg, "ReferenceError: could not load module");
+        is_module = msg && !!strstr(msg, "ReferenceError: could not load module");
+        /* Bintana patch 5: a module refused while parsing (async, await or
+           import()) fails before its imports resolve. Ask the script parser:
+           a module fails on its import/export syntax, or parses as a script;
+           a script parses or refuses its async word again. */
+        if (!is_module && bta_refusal_message(msg)) {
+            JS_FreeValue(ctx, JS_GetException(ctx));
+            val = __JS_EvalInternal(ctx, JS_UNDEFINED, input, input_len,
+                                    "<unnamed>", 1,
+                                    JS_EVAL_TYPE_GLOBAL|JS_EVAL_FLAG_COMPILE_ONLY,
+                                    -1);
+            if (JS_IsException(val)) {
+                const char *smsg = JS_ToCString(ctx, rt->current_exception);
+                is_module = !bta_refusal_message(smsg);
+                JS_FreeCString(ctx, smsg);
+                JS_FreeValue(ctx, JS_GetException(ctx));
+            } else {
+                is_module = false;
+                JS_FreeValue(ctx, val);
+                val = JS_UNDEFINED;
+            }
+        }
         JS_FreeCString(ctx, msg);
     }
     JS_FreeValue(ctx, val);
@@ -65923,6 +65966,7 @@ uintptr_t js_std_cmd(int cmd, ...) {
 #include "bintana/common.inc"  /* Bintana patch 0 */
 #include "bintana/arith.inc"    /* Bintana patch 1 */
 #include "bintana/debug.inc"    /* Bintana patch 4 */
+#include "bintana/refuse.inc"   /* Bintana patch 5 */
 
 #undef malloc
 #undef free

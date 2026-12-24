@@ -81,6 +81,14 @@ static void bta_free_bytecode(JSRuntime *rt, struct JSFunctionBytecode *b);
 static BtaMark bta_mark(struct JSParseState *s);
 static int JS_PRINTF_FORMAT_ATTR(3, 4) bta_error_at(struct JSParseState *s, const BtaMark *at,
                                                     JS_PRINTF_FORMAT const char *fmt, ...);
+
+/* Bintana patch 5 (refuse.inc): each raises the SyntaxError and answers -1;
+ * the refusal message tells JS_DetectModule a parse stopped before its
+ * imports could be loaded. */
+static int bta_refuse_async(struct JSParseState *s);
+static int bta_refuse_await(struct JSParseState *s);
+static int bta_refuse_import(struct JSParseState *s);
+static bool bta_refusal_message(const char *msg);
 #endif /* QJS_DISABLE_PARSER */
 
 #endif /* BINTANA_H */

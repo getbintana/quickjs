@@ -92,8 +92,26 @@ static void debugger_this(void)
                     "{\"Name\":\"this\",\"Value\":{\"v\":7},\"Argument\":false}]" });
 }
 
+/* Patch 5: JS_DetectModule still sees a module whose parse stopped at a
+   refusal (await, async, import()) before it could load its imports, and a
+   valid script using `await` as a name is still a script. */
+static void module_detect(void)
+{
+    static const char module_refused[] =
+        "import { assert } from \"./assert.js\";\nawait undefined;\n";
+    static const char module_await[] = "await undefined;\n";
+    static const char script_async[] = "async function f() {}\n";
+    static const char script_await_name[] = "let await = 1; await = 2;\n";
+
+    CHECK(JS_DetectModule(module_refused, strlen(module_refused)));
+    CHECK(JS_DetectModule(module_await, strlen(module_await)));
+    CHECK(!JS_DetectModule(script_async, strlen(script_async)));
+    CHECK(!JS_DetectModule(script_await_name, strlen(script_await_name)));
+}
+
 int main(void)
 {
     debugger_this();
+    module_detect();
     return 0;
 }

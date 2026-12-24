@@ -339,6 +339,8 @@ typedef struct JSClass {
     const JSClassExoticMethods *exotic;
 } JSClass;
 
+#include "bintana/bintana.h"  /* Bintana patch 0 */
+
 struct JSRuntime {
     JSMallocFunctions mf;
     JSMallocState malloc_state;
@@ -390,6 +392,7 @@ struct JSRuntime {
 
     JSInterruptHandler *interrupt_handler;
     void *interrupt_opaque;
+    BtaRuntime bta;     /* Bintana patch 0 */
 
     JSRandomBytesFunc *random_bytes; // NULL: ask the operating system
     void *random_opaque;
@@ -454,6 +457,7 @@ typedef struct JSStackFrame {
     struct JSVarRef **var_refs; /* references to arguments or local variables */
     uint8_t *cur_pc; /* only used in bytecode functions : PC of the
                         instruction after the call */
+    BtaFrame bta;       /* Bintana patch 0 */
     uint16_t var_ref_count; /* number of var refs */
     uint16_t arg_count;
     bool is_strict_mode;
@@ -906,6 +910,7 @@ typedef struct JSFunctionBytecode {
     int pc2line_len;
     uint8_t *pc2line_buf;
     char *source;
+    BtaBytecode bta;    /* Bintana patch 0 */
 } JSFunctionBytecode;
 
 typedef struct JSBoundFunction {
@@ -22831,6 +22836,7 @@ typedef struct JSFunctionDef {
     int source_len;
 
     JSModuleDef *module; /* != NULL when parsing a module */
+    BtaFunctionDef bta; /* Bintana patch 0 */
 } JSFunctionDef;
 
 typedef struct JSToken {
@@ -22880,6 +22886,7 @@ typedef struct JSParseState {
     JSFunctionDef *cur_func;
     bool is_module; /* parsing a module */
     bool allow_html_comments;
+    BtaParse bta;       /* Bintana patch 0 */
 } JSParseState;
 
 typedef struct JSOpCode {
@@ -65813,6 +65820,9 @@ uintptr_t js_std_cmd(int cmd, ...) {
 
     return rv;
 }
+
+/* Bintana: the fork's own code, with every static above in sight */
+#include "bintana/common.inc"  /* Bintana patch 0 */
 
 #undef malloc
 #undef free

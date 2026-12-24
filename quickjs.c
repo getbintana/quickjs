@@ -9128,8 +9128,10 @@ static JSValue JS_ThrowTypeErrorNotASymbol(JSContext *ctx)
 static JSValue JS_ThrowReferenceErrorNotDefined(JSContext *ctx, JSAtom name)
 {
     char buf[ATOM_GET_STR_BUF_SIZE];
-    return JS_ThrowReferenceError(ctx, "%s is not defined",
-                                  JS_AtomGetStr(ctx, buf, sizeof(buf), name));
+    char hint[512];
+    const char *s = JS_AtomGetStr(ctx, buf, sizeof(buf), name);
+    return JS_ThrowReferenceError(ctx, "%s is not defined%s", s,
+                                  bta_reference_hint(ctx, s, hint, sizeof(hint))); /* Bintana patch 19 */
 }
 
 static JSValue JS_ThrowReferenceErrorUninitialized(JSContext *ctx, JSAtom name)
@@ -66070,6 +66072,7 @@ uintptr_t js_std_cmd(int cmd, ...) {
 #include "bintana/refuse.inc"   /* Bintana patch 5 */
 #include "bintana/symbols.inc"  /* Bintana patch 6 */
 #include "bintana/compile.inc"  /* Bintana patch 14 */
+#include "bintana/errors.inc"   /* Bintana patch 19 */
 
 #undef malloc
 #undef free

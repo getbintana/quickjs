@@ -36,6 +36,8 @@ typedef struct BtaRuntime {
     bool debug_on_throw;
     JSSymbolHandler *symbol;                    /* Bintana patch 6: for one compile */
     void *symbol_opaque;
+    JSReferenceHintHandler *hint;               /* Bintana patch 19 */
+    void *hint_opaque;
 } BtaRuntime;
 
 /* In JSStackFrame.  See bta_frame_init. */
@@ -126,6 +128,10 @@ static inline void bta_frame_init(BtaFrame *f, JSValueConst this_obj)
     f->pc_lo = f->pc_hi = 0;
 }
 static void bta_free_bytecode(JSRuntime *rt, struct JSFunctionBytecode *b);
+
+/* Bintana patch 19 (errors.inc) */
+static const char *bta_reference_hint(JSContext *ctx, const char *name,
+                                      char *buf, size_t size);
 
 #ifndef QJS_DISABLE_PARSER
 /* Shared by the parser's patches (common.inc) */
